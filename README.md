@@ -29,7 +29,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe main.py
 ```
 
-以后也可以双击 **启动课序.cmd**。点击空白课表格即可预填星期和节次，也可按 `Ctrl+N` 新建课程。点击课表卡片可编辑，点击左下角月历可跳转日期。
+以后也可以双击 **Start-CourseDeck.cmd**。点击空白课表格即可预填星期和节次，也可按 `Ctrl+N` 新建课程。点击课表卡片可编辑，点击左下角月历可跳转日期。
 
 ### 数据与备份
 
@@ -80,7 +80,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe main.py
 ```
 
-You can also double-click **启动课序.cmd** after setup. Click an empty timetable cell to prefill its day and period, or press `Ctrl+N` to create a course. Click a card to edit it, and select a date in the mini calendar to jump to that week.
+You can also double-click **Start-CourseDeck.cmd** after setup. Click an empty timetable cell to prefill its day and period, or press `Ctrl+N` to create a course. Click a card to edit it, and select a date in the mini calendar to jump to that week.
 
 ### Data and backups
 
