@@ -1,4 +1,5 @@
 import ast
+import ctypes
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from string import Formatter
@@ -7,19 +8,42 @@ import unittest
 from unittest.mock import patch
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QTimer, Qt
-from PySide6.QtGui import QContextMenuEvent
+from PySide6.QtGui import QColor, QContextMenuEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QComboBox, QFileDialog, QMenu, QStyle, QStyleOptionComboBox
+from PySide6.QtWidgets import QApplication, QComboBox, QFileDialog, QFrame, QMenu, QStyle, QStyleOptionComboBox
 
 from i18n import _MESSAGES, set_language, tr
 from models import Course, Schedule, make_semester
 from storage import export_csv, load_schedule
 from ui.course_dialog import CourseDialog
+from ui.desktop import set_frost
 from ui.main_window import LEFT, RIGHT, TOP, BOTTOM, MainWindow
-from ui.theme import apply_light_theme, is_dark
+from ui.theme import apply_light_theme, colors, is_dark
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class DesktopThemeTests(unittest.TestCase):
+    def test_frost_requests_rounded_corners_and_restores_default(self):
+        preferences = []
+
+        def set_attribute(hwnd, key, pointer, size):
+            if key == 33:
+                preferences.append(ctypes.cast(pointer, ctypes.POINTER(ctypes.c_int)).contents.value)
+                return -1  # Older systems can lack corner support while the Qt surface still rounds.
+            return 0
+
+        with (patch("ui.desktop.os") as system, patch("ui.desktop._user32") as user32,
+              patch("ui.desktop.ctypes.WinDLL", create=True), patch("ui.desktop._bind") as bind,
+              patch("ui.desktop._dwm_set_attribute", return_value=set_attribute)):
+            system.name = "nt"
+            system.getpid.return_value = 42
+            user32.return_value.process_id.return_value = 42
+            bind.return_value.return_value = 0
+            self.assertTrue(set_frost(123, True, dark=True))
+            self.assertTrue(set_frost(123, False, dark=False))
+        self.assertEqual(preferences, [2, 0])
 
 
 class MainWindowTests(unittest.TestCase):
@@ -275,6 +299,61 @@ class MainWindowTests(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(combo.width(), combo.maximumWidth())
         self.assertEqual(combo.toolTip(), window.semester.name)
+
+    def test_sample_timetable_fits_thirteen_periods_at_900_pixels(self):
+        window = self.open_window(load_schedule(ROOT / "data" / "schedule.example.json"))
+        window.resize(1280, 900)
+        for language in ("zh_CN", "en_US"):
+            with self.subTest(language=language):
+                set_language(language)
+                window.retranslate()
+                window.set_week(14)
+                self.app.processEvents()
+                self.assertEqual(window.sidebar.width(), 208 if language == "zh_CN" else 220)
+                self.assertEqual(window.language_button.text(), tr("main.language_label"))
+                self.assertEqual(window.table.verticalScrollBar().maximum(), 0)
+                self.assertEqual(len(window.table._row_tops), 13)
+                self.assertLessEqual(window.table._row_tops[-1] + window.table._row_heights[-1],
+                                     window.table.viewport().height())
+
+    def test_settings_and_data_cards_fill_narrow_windows_and_cap_wide_columns(self):
+        window = self.window
+        for width in (990, 1450):
+            window.resize(width, 720)
+            for page in (2, 3):
+                with self.subTest(width=width, page=page):
+                    window.select_page(page)
+                    self.app.processEvents()
+                    scroll = window.pages.currentWidget()
+                    cards = scroll.widget().findChildren(QFrame, "contentCard")
+                    self.assertTrue(cards)
+                    self.assertEqual({card.width() for card in cards}, {min(864, scroll.viewport().width())})
+                    self.assertEqual({card.mapTo(scroll.viewport(), QPoint()).x() for card in cards}, {0})
+
+    def test_timetable_scrollbars_stay_inside_rounded_corners_in_both_modes(self):
+        window = self.window
+
+        def corners(widget):
+            grab = window.base.grab()
+            image = grab.toImage()
+            area = widget.rect().translated(widget.mapTo(window.base, QPoint()))
+            return [image.pixelColor(QPoint(x, y) * grab.devicePixelRatio())
+                    for x in (area.left(), area.right()) for y in (area.top(), area.bottom())]
+
+        window.resize(950, window.minimumHeight())
+        self.app.processEvents()
+        for theme in ("light", "dark"):
+            with self.subTest(theme=theme):
+                window.set_theme_mode(theme)
+                self.app.processEvents()
+                self.assertTrue(window.table.verticalScrollBar().isVisible())
+                self.assertEqual(corners(window.week_card), [QColor(colors()["bg"])] * 4)
+
+        window.toggle_widget()
+        window.resize(760, 470)
+        self.app.processEvents()
+        self.assertTrue(window.table.verticalScrollBar().isVisible())
+        self.assertEqual([color.alpha() for color in corners(window.base)], [0] * 4)
 
     def test_dragging_a_course_writes_disk_and_keyboard_undo_redo_restore_it(self):
         window = self.window

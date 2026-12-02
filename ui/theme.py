@@ -19,7 +19,8 @@ LIGHT = {
     "text": "#1F2329", "muted": "#646A73", "hint": "#68717D",
     "line": "#F0F2F5", "divider": "#E4E7EC", "accent": "#2563EB",
     "accent_soft": "#EFF6FF", "accent_hover": "#1D55D0", "hover": "#F2F5F9",
-    "on_accent": "#FFFFFF", "danger": "#B42318", "warning_bg": "#FFFBEB",
+    "accent_solid": "#2563EB", "accent_solid_hover": "#1D55D0", "on_accent_solid": "#FFFFFF",
+    "danger": "#B42318", "warning_bg": "#FFFBEB",
     "warning_ink": "#854D0E", "warning_border": "#FDE68A",
     "toast_surface": "#212A38", "toast_border": "#354359", "toast_text": "#F8FAFC",
     "toast_action": "#DBEAFE", "toast_action_hover": "#EFF6FF",
@@ -32,7 +33,8 @@ DARK = {
     "text": "#EDF1F7", "muted": "#B4C1D1", "hint": "#9AA9BD",
     "line": "#2B3747", "divider": "#3C4C60", "accent": "#93BEFF",
     "accent_soft": "#263B59", "accent_hover": "#B2D2FF", "hover": "#283649",
-    "on_accent": "#102033", "danger": "#FFAA9A", "warning_bg": "#3B3020",
+    "accent_solid": "#3069D4", "accent_solid_hover": "#3570D9", "on_accent_solid": "#FFFFFF",
+    "danger": "#FFAA9A", "warning_bg": "#3B3020",
     "warning_ink": "#FFD087", "warning_border": "#755727",
     "toast_surface": "#3D4D64", "toast_border": "#849FBD", "toast_text": "#F8FAFC",
     "toast_action": "#BCD7FF", "toast_action_hover": "#DCEAFF",
@@ -46,7 +48,7 @@ COURSE_COLORS = {
     "lavender": ("#F5F3FF", "#7C3AED", "#4C1D95"),
     "coral_orange": ("#FFF7ED", "#EA580C", "#7C2D12"),
     "cherry_pink": ("#FDF2F8", "#DB2777", "#831843"),
-    "amber_yellow": ("#FEFCE8", "#CA8A04", "#713F12"),
+    "amber_yellow": ("#FEFCE8", "#C08304", "#713F12"),
     "jade_teal": ("#F0FDFA", "#0D9488", "#115E59"),
     "mist_blue": ("#F1F5F9", "#475569", "#1E293B"),
 }
@@ -144,7 +146,7 @@ def _apply_palette(app: QApplication) -> None:
         role.AlternateBase: "header", role.ToolTipBase: "surface",
         role.WindowText: "text", role.Text: "text", role.ButtonText: "text",
         role.ToolTipText: "text", role.PlaceholderText: "hint",
-        role.Highlight: "accent", role.HighlightedText: "on_accent",
+        role.Highlight: "accent_solid", role.HighlightedText: "on_accent_solid",
         role.Accent: "accent", role.Link: "accent", role.LinkVisited: "accent",
         role.Light: "surface", role.Midlight: "line", role.Mid: "divider",
         role.Dark: "hint", role.BrightText: "text", role.Shadow: "bg",
@@ -170,12 +172,18 @@ def app_stylesheet() -> str:
         background: {c['accent_soft']}; color: {c['accent']}; }}
     QPushButton:focus, QToolButton:focus {{ border-color: {c['accent']}; }}
     QPushButton:disabled, QToolButton:disabled {{ color: {c['hint']}; background: {c['header']}; }}
-    QPushButton:default, QPushButton#primary, QPushButton[primary="true"] {{
-        background: {c['accent']}; color: {c['on_accent']}; border-color: {c['accent']}; font-weight: 600; }}
+    QPushButton:default:enabled, QPushButton#primary:enabled, QPushButton[primary="true"]:enabled {{
+        background: {c['accent_solid']}; color: {c['on_accent_solid']};
+        border-color: {c['accent_solid']}; font-weight: 600; }}
+    QPushButton:default:enabled:hover, QPushButton#primary:enabled:hover, QPushButton[primary="true"]:enabled:hover,
+    QPushButton:default:enabled:pressed, QPushButton#primary:enabled:pressed, QPushButton[primary="true"]:enabled:pressed {{
+        background: {c['accent_solid_hover']}; }}
+    QPushButton:default:enabled:focus, QPushButton#primary:enabled:focus, QPushButton[primary="true"]:enabled:focus {{
+        border-color: {c['on_accent_solid']}; }}
     QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox, QDateEdit, QTimeEdit {{
         padding: 5px 8px; border: 1px solid {c['divider']}; border-radius: 7px;
-        background: {c['surface']}; color: {c['text']}; selection-background-color: {c['accent']};
-        selection-color: {c['on_accent']}; }}
+        background: {c['surface']}; color: {c['text']}; selection-background-color: {c['accent_solid']};
+        selection-color: {c['on_accent_solid']}; }}
     QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus, QSpinBox:focus,
     QDateEdit:focus, QTimeEdit:focus {{ border-color: {c['accent']}; }}
     QComboBox, QAbstractSpinBox {{ padding-right: 23px; }}
@@ -208,7 +216,7 @@ def app_stylesheet() -> str:
     QCalendarWidget QToolButton {{ background: transparent; color: {c['text']}; border: none; }}
     QCalendarWidget QToolButton:hover {{ background: {c['accent_soft']}; color: {c['accent']}; }}
     QCalendarWidget QAbstractItemView {{ background: {c['surface']}; alternate-background-color: {c['header']};
-        selection-background-color: {c['accent']}; selection-color: {c['on_accent']}; }}
+        selection-background-color: {c['accent_solid']}; selection-color: {c['on_accent_solid']}; }}
     QScrollBar:vertical {{ width: 8px; background: {c['surface']}; margin: 0; }}
     QScrollBar:horizontal {{ height: 8px; background: {c['surface']}; margin: 0; }}
     QScrollBar::handle:vertical, QScrollBar::handle:horizontal {{ background: {c['divider']};

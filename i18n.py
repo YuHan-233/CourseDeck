@@ -77,6 +77,7 @@ _MESSAGES = {
     "main.data_management": ("数据管理", "Data Management"),
     "main.saved_locally": ("已保存至本机", "Saved locally"),
     "main.select_term": ("选择学期", "Select term"),
+    "main.language_label": ("中 / EN", "中 / EN"),
     "main.language_switch": ("切换到 English", "Switch to 简体中文"),
     "theme.mode": ("界面主题", "Appearance theme"),
     "theme.light": ("浅色", "Light"),

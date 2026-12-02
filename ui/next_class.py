@@ -3,14 +3,14 @@
 from datetime import date, datetime, time
 from math import ceil
 
-from PySide6.QtCore import QEvent, Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QFontDatabase, QFontMetricsF
+from PySide6.QtCore import QEvent, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetricsF, QPainter
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QSizePolicy, QVBoxLayout
 
 from i18n import tr
 from models import Course, Semester
-from ui.theme import colors, is_dark
-from ui.widgets import icon
+from ui.theme import colors, course_colors, course_ink, is_dark
+from ui.widgets import IconLabel, icon
 
 
 class _DetailLabel(QLabel):
@@ -52,7 +52,7 @@ class _DetailLabel(QLabel):
         while end < len(text) and metrics.horizontalAdvance(text[:end + 1]) <= width:
             end += 1
         space = text.rfind(" ", 1, end + 1)
-        if space >= end // 2 and space > 0:
+        if space > 0 and (space >= end // 2 or metrics.horizontalAdvance(text[space:].lstrip()) <= width):
             end = space
         last_line = metrics.elidedText(text[end:].lstrip(), Qt.TextElideMode.ElideRight, width)
         self.setText(text[:end].rstrip() + "\n" + last_line)
@@ -68,6 +68,7 @@ class NextClassCard(QFrame):
         self._entries: list[tuple[datetime, datetime, Course]] = []
         self._target_id: str | None = None
         self._pressed_id: str | None = None
+        self._course_color: str | None = None
         self.setObjectName("nextClassCard")
         self.setProperty("actionable", False)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
@@ -76,7 +77,7 @@ class NextClassCard(QFrame):
         body.setSpacing(3)
         heading = QHBoxLayout()
         heading.setSpacing(5)
-        self.heading_icon = QLabel()
+        self.heading_icon = IconLabel(15)
         heading.addWidget(self.heading_icon)
         self.title = QLabel()
         self.title.setObjectName("nextHeading")
@@ -85,6 +86,10 @@ class NextClassCard(QFrame):
         self.kind_label = QLabel()
         self.kind_label.setObjectName("nextKind")
         heading.addWidget(self.kind_label)
+        self.action_icon = IconLabel(12)
+        self.action_icon.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.action_icon.hide()
+        heading.addWidget(self.action_icon)
         body.addLayout(heading)
         self.name_label = _DetailLabel("nextCourse")
         self.location_label = _DetailLabel("nextRoom")
@@ -125,10 +130,14 @@ class NextClassCard(QFrame):
         self.retranslate()
 
     def apply_theme(self):
-        if getattr(self, "_theme_dark", None) == is_dark():
+        theme = (is_dark(), self._course_color)
+        if getattr(self, "_applied_theme", None) == theme:
             return
-        self._theme_dark = is_dark()
+        self._applied_theme = theme
         c = colors()
+        course_accent = course_colors(self._course_color)[1] if self._course_color else c["accent"]
+        progress_fill = course_ink(self._course_color) if self._course_color and not is_dark() else course_accent
+        self._course_accent = QColor(course_accent)
         self.setStyleSheet(f"""
             QFrame#nextClassCard {{ background: {c['surface']}; border: 1px solid {c['divider']};
                 border-radius: 10px; }}
@@ -144,9 +153,11 @@ class NextClassCard(QFrame):
             QFrame#nextClassCard QLabel#nextKind {{ color: {c['accent']}; background: {c['accent_soft']};
                 padding: 1px 5px; border-radius: 5px; font-size: 10px; }}
             QProgressBar#nextProgress {{ border: none; border-radius: 2px; background: {c['line']}; }}
-            QProgressBar#nextProgress::chunk {{ border-radius: 2px; background: {c['accent']}; }}
+            QProgressBar#nextProgress::chunk {{ border-radius: 2px; background: {progress_fill}; }}
         """)
-        self.heading_icon.setPixmap(icon("clock", c["accent"], 15).pixmap(15, 15))
+        self.heading_icon.setIcon(icon("clock", c["accent"]))
+        self.action_icon.setIcon(icon("right", c["muted"]))
+        self.update()
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -258,8 +269,13 @@ class NextClassCard(QFrame):
         self.setAccessibleDescription(hint)
         if course:
             self.setAccessibleName(course.name)
+        course_color = course.color if course else None
+        if course_color != self._course_color:
+            self._course_color = course_color
+            self.apply_theme()
         if bool(course) != self.property("actionable"):
             self.setProperty("actionable", bool(course))
+            self.action_icon.setVisible(bool(course))
             self.setFocusPolicy(Qt.FocusPolicy.StrongFocus if course else Qt.FocusPolicy.NoFocus)
             if course:
                 self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -268,6 +284,15 @@ class NextClassCard(QFrame):
             self.style().unpolish(self)
             self.style().polish(self)
             self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self._course_color is not None:
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(self._course_accent)
+            painter.drawRoundedRect(QRectF(4, 9, 2, self.height() - 18), 1, 1)
 
     def mousePressEvent(self, event):
         if self._target_id and event.button() == Qt.MouseButton.LeftButton:

@@ -2,7 +2,7 @@ from datetime import date, timedelta
 import unittest
 from unittest.mock import patch
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QSize, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit, QVBoxLayout, QWidget
@@ -12,7 +12,7 @@ from models import Course, make_semester
 from ui.theme import apply_application_theme, colors
 from ui.toast import Toast
 from ui.widget_controls import MIN_BACKGROUND_OPACITY, MIN_WIDGET_OPACITY, WidgetControlDock, WidgetControls
-from ui.widgets import MiniCalendar
+from ui.widgets import MiniCalendar, brand_icon, icon
 
 
 class ComponentTests(unittest.TestCase):
@@ -41,7 +41,7 @@ class ComponentTests(unittest.TestCase):
 
     def test_mini_calendar_keeps_week_band_continuous_and_marks_dates_by_occurrence(self):
         calendar = MiniCalendar()
-        calendar.setFixedWidth(164)
+        calendar.setFixedWidth(180)
         self.layout.addWidget(calendar)
         self.show()
         start = date(2026, 8, 31)
@@ -73,7 +73,8 @@ class ComponentTests(unittest.TestCase):
             self.assertTrue(all(calendar.grid.rect().contains(day.geometry()) for day in calendar.days))
             selected = days[date(2026, 9, 1)].geometry()
             center_x = round((selected.x() + selected.width() / 2) * dpr)
-            for offset, token in ((18, "accent"), (21, "accent_soft"), (23, "accent")):
+            for offset, token in ((18, "accent_solid"), (21, "accent_soft"),
+                                  (24, "accent"), (27, "accent_soft")):
                 self.assertEqual(image.pixelColor(center_x, round((selected.y() + offset) * dpr)),
                                  QColor(colors()[token]))
         set_language("en_US")
@@ -85,6 +86,22 @@ class ComponentTests(unittest.TestCase):
         self.assertNotEqual(refreshed.toImage().pixelColor(round((left.right() + right.left()) / 2 * dpr),
                                                           round(left.center().y() * dpr)),
                             QColor(colors()["accent_soft"]))
+
+    def test_painted_icons_render_at_fractional_and_double_display_scales(self):
+        for symbol, size, ink, probe_height in (
+            (icon("dot", "#BF360C", 12), 12, "#BF360C", 0.5),
+            (brand_icon(), 39, colors()["accent_solid"], 0.14),
+        ):
+            logical = QSize(size, size)
+            for scale in (1.25, 1.5, 2.0):
+                with self.subTest(size=size, scale=scale):
+                    pixels = symbol.pixmap(logical, scale)
+                    self.assertEqual(pixels.size(), logical * scale)
+                    self.assertAlmostEqual(pixels.devicePixelRatio(), scale, delta=1 / size)
+                    image = pixels.toImage()
+                    self.assertEqual(image.pixelColor(0, 0).alpha(), 0)
+                    self.assertEqual(image.pixelColor(image.width() // 2, int(image.height() * probe_height)),
+                                     QColor(ink))
 
     def test_widget_controls_reveal_over_a_fixed_hot_zone_and_keep_toggles_in_sync(self):
         controls = WidgetControls(20, self.window)

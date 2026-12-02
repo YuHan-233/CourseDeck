@@ -6,7 +6,7 @@ from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QMenu, 
 
 from i18n import tr
 from ui.theme import colors
-from ui.widgets import button, icon, tint_button
+from ui.widgets import IconLabel, button, icon, tint_button
 
 
 MIN_BACKGROUND_OPACITY = 10
@@ -34,8 +34,7 @@ class WidgetControls(QFrame):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(9, 2, 7, 2)
         layout.setSpacing(7)
-        self.grip = QLabel()
-        self.grip.setFixedSize(16, 16)
+        self.grip = IconLabel(16)
         layout.addWidget(self.grip)
         self.previous = button(symbol="left", role="compact")
         self.previous.clicked.connect(lambda: self.weekRequested.emit(-1))
@@ -121,7 +120,7 @@ class WidgetControls(QFrame):
             QSlider::handle:horizontal {{ width: 10px; margin: -4px 0; background: {c['surface']};
                 border: 1px solid {c['accent']}; border-radius: 5px; }}
         """)
-        self.grip.setPixmap(icon("grip", c["hint"]).pixmap(16, 16))
+        self.grip.setIcon(icon("grip", c["hint"]))
         for control in (self.previous, self.next, self.pin, self.more):
             tint_button(control)
 

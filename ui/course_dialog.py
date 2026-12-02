@@ -3,7 +3,7 @@
 from collections import Counter
 from datetime import timedelta
 
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QButtonGroup, QComboBox, QCompleter, QDialog, QFrame,
@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 
 from i18n import tr
 from models import COLORS, KINDS, PARITIES, Course, new_id, validate_course
-from ui.theme import colors, course_colors, is_dark
+from ui.theme import colors, course_colors, course_ink, is_dark
 
 
 class _Field(QWidget):
@@ -90,10 +90,12 @@ class _EditorDialog(QDialog):
             }}
             QFrame#editorLine {{ background: {palette['line']}; border: 0; }}
             QPushButton#saveEditor {{
-                background: {palette['accent']}; color: {palette['on_accent']};
-                border: 0; border-radius: 7px; padding: 8px 19px; font-weight: 600;
+                background: {palette['accent_solid']}; color: {palette['on_accent_solid']};
+                border: 1px solid transparent; border-radius: 7px; padding: 7px 18px; font-weight: 600;
             }}
-            QPushButton#saveEditor:hover {{ background: {palette['accent_hover']}; }}
+            QPushButton#saveEditor:hover, QPushButton#saveEditor:pressed {{
+                background: {palette['accent_solid_hover']}; }}
+            QPushButton#saveEditor:focus {{ border-color: {palette['on_accent_solid']}; }}
             QPushButton#deleteEditor {{ color: {palette['danger']}; }}
             QPushButton#weekPreset {{
                 background: {palette['bg']}; color: {palette['muted']};
@@ -205,6 +207,7 @@ class _Swatch(QAbstractButton):
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
         self.setFixedSize(30, 30)
 
     def retranslate(self):
@@ -213,14 +216,25 @@ class _Swatch(QAbstractButton):
         self.setAccessibleName(label)
 
     def paintEvent(self, event):
-        background, accent = course_colors(self.key)
+        palette = colors()
+        fill = QColor(course_colors(self.key)[1])
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setBrush(QColor(background))
-        painter.setPen(QPen(QColor(accent), 2 if self.isChecked() or self.hasFocus() else 1))
-        painter.drawEllipse(3, 3, 24, 24)
+        if self.isChecked() or self.hasFocus() or self.underMouse():
+            highlighted = self.isChecked() or self.hasFocus()
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(palette["text" if highlighted else "accent"]), 1.6 if highlighted else 1))
+            painter.drawEllipse(QRectF(1.5, 1.5, 27, 27))
+        painter.setBrush(fill)
+        painter.setPen(QPen(QColor(course_ink(self.key)), 1))
+        painter.drawEllipse(4, 4, 22, 22)
         if self.isChecked():
-            painter.setPen(QPen(QColor(accent), 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            # Black and white give equal contrast at relative luminance 0.179.
+            rgb = fill.getRgbF()[:3]
+            linear = [ch / 12.92 if ch <= 0.04045 else ((ch + 0.055) / 1.055) ** 2.4 for ch in rgb]
+            luminance = sum(ch * weight for ch, weight in zip(linear, (0.2126, 0.7152, 0.0722)))
+            check = Qt.GlobalColor.black if luminance >= 0.179 else Qt.GlobalColor.white
+            painter.setPen(QPen(QColor(check), 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             painter.drawLine(10, 15, 14, 19)
             painter.drawLine(14, 19, 21, 11)
 

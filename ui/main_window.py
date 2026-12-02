@@ -31,13 +31,16 @@ from ui.theme import DEFAULT_THEME, THEME_KEY, THEME_MODES, apply_application_th
 from ui.timetable import Timetable
 from ui.toast import Toast
 from ui.widget_controls import WidgetControlDock, WidgetControls, WidgetResizeHandle
-from ui.widgets import MiniCalendar, brand_icon, button, icon, tint_button
+from ui.widgets import IconLabel, MiniCalendar, brand_icon, button, icon, tint_button
 
 
 PAGES = ("main.weekly_schedule", "main.course_list", "main.term_periods", "main.data_management")
 LIST_HEADERS = ("name", "time", "location", "teacher", "weeks", "type")
 NORMAL_MINIMUM = QSize(840, 565)
 WIDGET_MINIMUM = QSize(520, 315)
+BODY_MARGINS = (24, 11, 24, 13)
+CORNER_INSETS = (5, 5, 5, 5)
+CARD_COLUMN_WIDTH = 864
 LEFT, TOP, RIGHT, BOTTOM = Qt.Edge.LeftEdge, Qt.Edge.TopEdge, Qt.Edge.RightEdge, Qt.Edge.BottomEdge
 
 
@@ -181,8 +184,8 @@ class MainWindow(QMainWindow):
         self.build_appbar()
         main = QWidget()
         self.body_layout = QVBoxLayout(main)
-        self.body_layout.setContentsMargins(24, 18, 24, 18)
-        self.body_layout.setSpacing(16)
+        self.body_layout.setContentsMargins(*BODY_MARGINS)
+        self.body_layout.setSpacing(10)
         self.right_layout.addWidget(main, 1)
         self.build_heading()
         self.pages = QStackedWidget()
@@ -232,7 +235,7 @@ class MainWindow(QMainWindow):
         layout.setSpacing(4)
         branding = QWidget()
         brand = row(branding, (4, 0, 0, 0), 10)
-        self.logo = QLabel()
+        self.logo = IconLabel(39)
         brand.addWidget(self.logo)
         names = QVBoxLayout()
         names.setSpacing(0)
@@ -281,8 +284,8 @@ class MainWindow(QMainWindow):
     def build_appbar(self):
         self.appbar = QFrame()
         self.appbar.setObjectName("appbar")
-        top = row(self.appbar, (24, 9, 24, 9), 9)
-        self.term_icon = QLabel()
+        top = row(self.appbar, (24, 5, 24, 5), 8)
+        self.term_icon = IconLabel(19)
         top.addWidget(self.term_icon)
         self.term_combo = QComboBox()
         self.term_combo.setObjectName("termCombo")
@@ -298,10 +301,12 @@ class MainWindow(QMainWindow):
             self.theme_combo.addItem("", mode)
         self.theme_combo.activated.connect(lambda index: self.set_theme_mode(self.theme_combo.itemData(index)))
         top.addWidget(self.theme_combo)
-        self.language_button = button("中 / EN", role="outline")
+        self.language_button = button(role="outline")
+        self.language_button.setObjectName("languageSwitch")
         self.language_button.clicked.connect(self.toggle_language)
         top.addWidget(self.language_button)
         self.widget_button = button(symbol="widget", role="outline")
+        self.widget_button.setObjectName("widgetModeButton")
         self.widget_button.clicked.connect(self.toggle_widget)
         top.addWidget(self.widget_button)
         self.right_layout.addWidget(self.appbar)
@@ -310,7 +315,7 @@ class MainWindow(QMainWindow):
         self.heading = QWidget()
         title_row = row(self.heading)
         titles = QVBoxLayout()
-        titles.setSpacing(4)
+        titles.setSpacing(2)
         self.title = label("", "pageTitle")
         self.subtitle = label("", "subtitle")
         titles.addWidget(self.title)
@@ -321,7 +326,7 @@ class MainWindow(QMainWindow):
         shadow = QGraphicsDropShadowEffect(self.add_button)
         shadow.setBlurRadius(9)
         shadow.setOffset(0, 2)
-        shadow_tint = QColor(colors()["accent"])
+        shadow_tint = QColor(colors()["accent_solid"])
         shadow_tint.setAlpha(35)
         shadow.setColor(shadow_tint)
         self.add_button.setGraphicsEffect(shadow)
@@ -333,11 +338,11 @@ class MainWindow(QMainWindow):
         self.week_card = QFrame()
         self.week_card.setObjectName("weekCard")
         layout = QVBoxLayout(self.week_card)
-        layout.setContentsMargins(1, 1, 1, 1)
+        layout.setContentsMargins(*CORNER_INSETS)
         layout.setSpacing(0)
         self.week_tools = QWidget()
         self.week_tools.setObjectName("weekTools")
-        bar = row(self.week_tools, (12, 8, 12, 8), 6)
+        bar = row(self.week_tools, (9, 5, 9, 5), 6)
         self.prev_week = button(symbol="left", role="square")
         self.next_week = button(symbol="right", role="square")
         self.prev_week.clicked.connect(lambda: self.set_week(self.week - 1))
@@ -460,7 +465,12 @@ class MainWindow(QMainWindow):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         content = QWidget()
         content.setObjectName("cardPage")
-        layout = QVBoxLayout(content)
+        columns = row(content, spacing=0)
+        cards = QWidget()
+        cards.setMaximumWidth(CARD_COLUMN_WIDTH)
+        columns.addWidget(cards, 1)
+        columns.addStretch()
+        layout = QVBoxLayout(cards)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
         scroll.setWidget(content)
@@ -557,7 +567,7 @@ class MainWindow(QMainWindow):
         self.nav_groups[0].setText(tr("main.workspace"))
         self.nav_groups[1].setText(tr("main.management"))
         self.saved_label.setText(tr("main.saved_locally"))
-        self.sidebar.setFixedWidth(220 if get_language() == "en_US" else 192)
+        self.sidebar.setFixedWidth(220 if get_language() == "en_US" else 208)
         self.resize_sidebar()
         self.term_combo.setAccessibleName(tr("main.select_term"))
         self.week_combo.setAccessibleName(tr("main.teaching_week"))
@@ -565,6 +575,7 @@ class MainWindow(QMainWindow):
         self.search.setAccessibleName(tr("main.search"))
         self.theme_combo.setAccessibleName(tr("theme.mode"))
         self.theme_combo.setToolTip(tr("theme.mode"))
+        self.language_button.setText(tr("main.language_label"))
         for index, mode in enumerate(THEME_MODES):
             self.theme_combo.setItemText(index, tr(f"theme.{mode}"))
         self.theme_combo.setCurrentIndex(self.theme_combo.findData(self.theme_mode))
@@ -1082,8 +1093,8 @@ class MainWindow(QMainWindow):
             QLabel#brandName {{ font-size: 21px; font-weight: 700; }}
             QLabel#brandEnglish {{ font-size: 11px; font-weight: 600; color: {c['muted']}; }}
             QLabel#navGroup {{ color: {c['hint']}; font-size: 11px; font-weight: 600; margin: 0 0 5px 10px; }}
-            QLabel#pageTitle {{ font-size: 29px; font-weight: 700; }}
-            QLabel#subtitle {{ font-size: 13px; color: {c['muted']}; }}
+            QLabel#pageTitle {{ font-size: 26px; font-weight: 700; }}
+            QLabel#subtitle {{ font-size: 12px; color: {c['muted']}; }}
             QLabel#muted {{ color: {c['muted']}; font-size: 12px; }}
             QFrame#saveStatus QLabel#muted, QLabel#miniDayName {{ color: {c['hint']}; font-size: 12px; }}
             QLabel#miniTitle, QLabel#cardTitle {{ font-weight: 600; }}
@@ -1096,16 +1107,25 @@ class MainWindow(QMainWindow):
             QComboBox#weekCombo {{ font-size: 15px; font-weight: 600;
                 padding: 3px 27px 3px 4px; background: transparent; border: 1px solid transparent; }}
             QComboBox#termCombo:hover, QComboBox#weekCombo:hover {{ background: {c['hover']}; }}
-            QComboBox#themeCombo {{ font-size: 12px; padding-top: 5px; padding-bottom: 5px; }}
+            QComboBox#themeCombo, QPushButton#languageSwitch, QPushButton#widgetModeButton {{
+                color: {c['text']}; background: {c['surface']}; border: 1px solid {c['divider']};
+                border-radius: 7px; font-size: 12px; min-height: 16px; padding: 4px 10px; }}
+            QComboBox#themeCombo {{ padding-right: 27px; }}
+            QComboBox#themeCombo:hover, QPushButton#languageSwitch:hover, QPushButton#widgetModeButton:hover {{
+                background: {c['hover']}; }}
+            QComboBox#themeCombo:focus, QPushButton#languageSwitch:focus, QPushButton#widgetModeButton:focus {{
+                border-color: {c['accent']}; }}
             QPushButton[role="nav"] {{ text-align: left; padding: 8px 10px;
                 font-size: 14px; border: none; background: transparent; border-radius: 7px; }}
             QPushButton[role="nav"]:hover {{ background: {c['hover']}; }}
             QPushButton[role="nav"]:checked {{ background: {c['accent_soft']}; color: {c['accent']};
                 font-weight: 600; }}
-            QPushButton[role="primary"] {{ background: {c['accent']}; color: {c['on_accent']}; border: none;
-                font-size: 13px; font-weight: 600; border-radius: 8px; padding: 9px 15px; }}
+            QPushButton[role="primary"] {{ background: {c['accent_solid']}; color: {c['on_accent_solid']};
+                border: 1px solid transparent; font-size: 13px; font-weight: 600; border-radius: 8px;
+                padding: 6px 13px; }}
             QPushButton[role="primary"]:hover, QPushButton[role="primary"]:pressed {{
-                background: {c['accent_hover']}; }}
+                background: {c['accent_solid_hover']}; }}
+            QPushButton[role="primary"]:focus {{ border-color: {c['on_accent_solid']}; }}
             QPushButton[role="outline"] {{ border: 1px solid {c['divider']}; background: {c['surface']};
                 padding: 6px 11px; font-size: 13px; }}
             QPushButton[role="quiet"], QPushButton[role="tiny"] {{ border: none;
@@ -1129,10 +1149,11 @@ class MainWindow(QMainWindow):
             QWidget#base[glass="true"] {{ background: transparent; border: none; }}
             QWidget#base[glass="true"] QFrame#weekCard {{ border: none; background: transparent; }}
         """)
-        self.logo.setPixmap(brand_icon().pixmap(39, 39))
-        self.setWindowIcon(brand_icon())
-        self.term_icon.setPixmap(icon("term", c["muted"]).pixmap(19, 19))
-        shadow = QColor(c["accent"])
+        brand = brand_icon()
+        self.logo.setIcon(brand)
+        self.setWindowIcon(brand)
+        self.term_icon.setIcon(icon("term", c["muted"]))
+        shadow = QColor(c["accent_solid"])
         shadow.setAlpha(35)
         self.add_button.graphicsEffect().setColor(shadow)
         for item in self.findChildren(QPushButton):
@@ -1337,10 +1358,11 @@ class MainWindow(QMainWindow):
         self.week_tools.setVisible(not entering)
         self.compact_dock.setVisible(entering)
         self.compact.set_layer(self._prefer_pinned, False)
-        margins = (3, 3, 3, 3) if entering else (24, 18, 24, 18)
+        # Keep the rectangular timetable and its scrollbars inside the rounded surface.
+        margins = CORNER_INSETS if entering else BODY_MARGINS
         self.body_layout.setContentsMargins(*margins)
-        margin = 0 if entering else 1
-        self.week_card.layout().setContentsMargins(margin, margin, margin, margin)
+        week_margins = (0, 0, 0, 0) if entering else CORNER_INSETS
+        self.week_card.layout().setContentsMargins(*week_margins)
         self.setWindowState(Qt.WindowState.WindowNoState)
         if entering:
             self.setMinimumSize(WIDGET_MINIMUM)

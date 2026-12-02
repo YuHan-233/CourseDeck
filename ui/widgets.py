@@ -3,8 +3,8 @@
 import calendar
 from datetime import date, timedelta
 
-from PySide6.QtCore import QDate, QLocale, QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtCore import QDate, QLocale, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QIcon, QIconEngine, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
     QVBoxLayout, QWidget,
@@ -14,15 +14,72 @@ from i18n import get_language, tr
 from ui.theme import colors
 
 
+class _PaintedIconEngine(QIconEngine):
+    def __init__(self, draw, args, units, limit):
+        super().__init__()
+        self._draw = draw
+        self._args = args
+        self._units = units
+        self._limit = limit
+
+    def clone(self):
+        return _PaintedIconEngine(self._draw, self._args, self._units, self._limit)
+
+    def actualSize(self, size, mode, state):
+        side = min(size.width(), size.height(), self._limit)
+        return QSize(side, side)
+
+    def paint(self, painter, rect, mode, state):
+        side = min(rect.width(), rect.height(), self._limit)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if mode == QIcon.Mode.Disabled:
+            painter.setOpacity(painter.opacity() * 0.5)
+        painter.translate(rect.x() + (rect.width() - side) / 2,
+                          rect.y() + (rect.height() - side) / 2)
+        painter.scale(side / self._units, side / self._units)
+        self._draw(painter, *self._args)
+        painter.restore()
+
+    def pixmap(self, size, mode, state):
+        return self.scaledPixmap(size, mode, state, 1.0)
+
+    def scaledPixmap(self, size, mode, state, scale):
+        logical_size = self.actualSize(size, mode, state)
+        canvas = QPixmap(logical_size * scale)
+        canvas.setDevicePixelRatio(scale)
+        canvas.fill(Qt.GlobalColor.transparent)
+        if not canvas.isNull():
+            painter = QPainter(canvas)
+            self.paint(painter, QRect(QPoint(), logical_size), mode, state)
+            painter.end()
+        return canvas
+
+
+class IconLabel(QLabel):
+    """Paint an icon at the current display scale while keeping a fixed logical size."""
+
+    def __init__(self, size, parent=None):
+        super().__init__(parent)
+        self._icon = QIcon()
+        self.setFixedSize(size, size)
+
+    def setIcon(self, icon):
+        self._icon = icon
+        self.update()
+
+    def paintEvent(self, event):
+        self._icon.paint(QPainter(self), self.contentsRect())
+
+
 def icon(name, color, size=20):
-    """以两倍分辨率绘制导航图标与课程色标。"""
-    canvas = QPixmap(size * 2, size * 2)
-    canvas.fill(Qt.GlobalColor.transparent)
-    p = QPainter(canvas)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.scale(size * 2 / 24, size * 2 / 24)
+    return QIcon(_PaintedIconEngine(_draw_symbol, (name, color), 24, size))
+
+
+def _draw_symbol(p, name, color):
     p.setPen(QPen(QColor(color), 1.65, Qt.PenStyle.SolidLine,
                   Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.setBrush(Qt.BrushStyle.NoBrush)
 
     def line(*coords):
         path = QPainterPath(QPointF(*coords[:2]))
@@ -104,29 +161,23 @@ def icon(name, color, size=20):
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(color))
         p.drawEllipse(QRectF(5, 5, 14, 14))
-    p.end()
-    canvas.setDevicePixelRatio(2)
-    return QIcon(canvas)
 
 
 def brand_icon():
-    canvas = QPixmap(128, 128)
-    canvas.fill(Qt.GlobalColor.transparent)
-    p = QPainter(canvas)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.scale(4, 4)
-    p.setPen(Qt.PenStyle.NoPen)
     palette = colors()
-    p.setBrush(QColor(palette["accent"]))
+    return QIcon(_PaintedIconEngine(_draw_brand, (palette["accent_solid"], palette["on_accent_solid"]), 32, 128))
+
+
+def _draw_brand(p, background, foreground):
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(background))
     p.drawRoundedRect(QRectF(0, 0, 32, 32), 8.5, 8.5)
     # 三条错落的书脊，呼应周表中的跨节卡片。
     for x, y, h, opacity in ((7, 8, 13, 255), (13.5, 11, 13, 210), (20, 7, 12, 165)):
-        ink = QColor(palette["on_accent"])
+        ink = QColor(foreground)
         ink.setAlpha(opacity)
         p.setBrush(ink)
         p.drawRoundedRect(QRectF(x, y, 4.8, h), 2, 2)
-    p.end()
-    return QIcon(canvas)
 
 
 def button(text="", symbol=None, role="plain", tip=None):
@@ -147,7 +198,7 @@ def tint_button(item):
     if not item.property("symbol"):
         return
     palette = colors()
-    color = (palette["on_accent"] if item.property("role") == "primary" else
+    color = (palette["on_accent_solid"] if item.property("role") == "primary" else
              palette["accent"] if item.isChecked() else palette["muted"])
     item.setIcon(icon(item.property("symbol"), color))
 
@@ -158,7 +209,7 @@ class _MiniDay(QPushButton):
         self.day = None
         self.in_week = self.scheduled = self.other_month = self.selected = self.today = False
         self.setObjectName("miniDay")
-        self.setFixedSize(22, 26)
+        self.setFixedSize(24, 29)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
 
@@ -179,7 +230,7 @@ class _MiniDay(QPushButton):
         painter.setPen(Qt.PenStyle.NoPen)
         bounds = QRectF((self.width() - 19) / 2, 1, 19, 19)
         if self.selected:
-            painter.setBrush(QColor(palette["accent_hover" if self.isDown() else "accent"]))
+            painter.setBrush(QColor(palette["accent_solid_hover" if self.isDown() else "accent_solid"]))
             painter.drawEllipse(bounds)
         elif self.isEnabled() and (self.underMouse() or self.isDown()):
             painter.setBrush(QColor(palette["today_hover" if self.in_week else "hover"]))
@@ -194,14 +245,14 @@ class _MiniDay(QPushButton):
         if self.today or self.selected:
             font.setWeight(QFont.Weight.DemiBold)
         painter.setFont(font)
-        tint = ("on_accent" if self.selected else "hint" if not self.isEnabled()
+        tint = ("on_accent_solid" if self.selected else "hint" if not self.isEnabled()
                 else "accent" if self.today or self.in_week else "muted" if self.other_month else "text")
         painter.setPen(QColor(palette[tint]))
         painter.drawText(bounds, Qt.AlignmentFlag.AlignCenter, self.text())
         if self.scheduled:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(palette["accent"]))
-            painter.drawEllipse(QPointF(bounds.center().x(), self.height() - 2.5), 1.45, 1.45)
+            painter.drawEllipse(QPointF(bounds.center().x(), self.height() - 5), 1.45, 1.45)
 
 
 class _MiniDateGrid(QWidget):

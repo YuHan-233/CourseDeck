@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 from html import escape
-from math import ceil, floor
+from math import ceil
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -32,6 +32,7 @@ TEXT_GAP = 4
 PIN_SPACE = 14
 BADGE_HEIGHT = 16
 LANE_WIDTH = 88
+TIME_GUIDE_OPACITY = 0.20
 
 
 def _font(widget: QWidget, pixels: int, weight=QFont.Weight.Normal) -> QFont:
@@ -248,11 +249,10 @@ class _CourseCard(QPushButton):
             self._paint_background(p, c, box, outline, bg, accent)
         p.setPen(QColor(c["muted"] if self.outside_week else c["text"]))
         self._title.draw(p, QPointF(CARD_PAD_X, CARD_PAD_Y))
+        secondary_ink = _mix(ink.name(), c["muted"], 0.35)
         y = CARD_PAD_Y + self._title_height + TEXT_GAP
         if self._place:
-            place_color = _mix(ink.name(), c["muted"], 0.35)
-            place_color.setAlphaF(0.85)
-            p.setPen(QPen(place_color, 1.1))
+            p.setPen(QPen(secondary_ink, 1.1))
             p.setBrush(Qt.BrushStyle.NoBrush)
             _pin(p, CARD_PAD_X, y + 2.5)
             self._place.draw(p, QPointF(CARD_PAD_X + PIN_SPACE, y))
@@ -261,15 +261,15 @@ class _CourseCard(QPushButton):
             _note_mark(p, self.width() - CARD_PAD_X - 9, CARD_PAD_Y + 2, ink)
         footer_y = self.height() - CARD_PAD_Y - BADGE_HEIGHT
         content_bottom = footer_y - TEXT_GAP if self.active or self._tag else self.height() - CARD_PAD_Y
-        if self._summary and self.course.end_period - self.course.start_period >= 2:
+        if self._summary:
             p.setFont(_font(self, 11))
             metrics = p.fontMetrics()
             if y + metrics.height() <= content_bottom:
-                x = CARD_PAD_X + PIN_SPACE if self._place else CARD_PAD_X
-                width = self.width() - x - CARD_PAD_X
+                width = self.width() - 2 * CARD_PAD_X
                 summary = metrics.elidedText(self._summary, Qt.TextElideMode.ElideRight, width)
-                p.setPen(QColor(c["muted"]))
-                p.drawText(QRect(x, y, width, metrics.height()), Qt.AlignmentFlag.AlignVCenter, summary)
+                p.setPen(secondary_ink)
+                p.drawText(QRect(CARD_PAD_X, y, width, metrics.height()),
+                           Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, summary)
         if self.active:
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(accent))
@@ -361,35 +361,6 @@ class _FrozenBand(QWidget):
         self.table.wheelEvent(event)
 
 
-class _TimeIndicator(QWidget):
-    """A narrow overlay above course cards. Pointer events pass through to the grid."""
-
-    def __init__(self, parent):
-        super().__init__(parent)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._y = 3.0
-        self.hide()
-
-    def place(self, left, width, y):
-        top = floor(y) - 3
-        self._y = y - top
-        self.setGeometry(left, top, width, 7)
-        self.show()
-        self.update()
-
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        blue = QColor(colors()["accent"])
-        p.setPen(QPen(blue, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
-        p.drawLine(QPointF(3, self._y), QPointF(self.width(), self._y))
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(blue)
-        p.drawEllipse(QPointF(3, self._y), 3, 3)
-        p.end()
-
-
 class _MovePreview(QWidget):
     def __init__(self, table: Timetable):
         super().__init__(table.viewport())
@@ -458,7 +429,6 @@ class Timetable(QAbstractScrollArea):
         self.viewport().setAutoFillBackground(False)
         self.viewport().setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self._move_preview = _MovePreview(self)
-        self._indicator = _TimeIndicator(self.viewport())
         self._dates = _FrozenBand(self, "dates")
         self._axis = _FrozenBand(self, "axis")
         self._lunch_handle = QPushButton(self._axis)
@@ -523,7 +493,6 @@ class Timetable(QAbstractScrollArea):
         self._dates.update()
         self._axis.update()
         self._corner.update()
-        self._indicator.update()
         self._move_preview.update()
 
     def set_schedule(self, semester: Semester, week: int, lunch_collapsed: bool,
@@ -562,7 +531,6 @@ class Timetable(QAbstractScrollArea):
             self._cards[course.id] = button
             button.show()
         self._move_preview.raise_()
-        self._indicator.raise_()
         self._set_hover()
         self._pressed_cell = self._drag_range = None
         self._lunch_pressed = False
@@ -589,7 +557,7 @@ class Timetable(QAbstractScrollArea):
         if changed:
             self._refresh_geometry()
         else:
-            self._position_indicator()
+            self._update_time_indicator()
         self.viewport().update()
         self._dates.update()
         self._axis.update()
@@ -701,16 +669,8 @@ class Timetable(QAbstractScrollArea):
             previous_end, previous_bottom = end, top + height
         return None
 
-    def _position_indicator(self):
-        y = self._time_y(self._clock_minute) if 0 <= self._today_col < self._day_count else None
-        self._indicator_y = y
-        if y is None:
-            self._indicator.hide()
-            return
-        left = self._day_edges[self._today_col]
-        width = self._day_edges[self._today_col + 1] - left
-        self._indicator.place(left - self.horizontalScrollBar().value(), width,
-                              y - self.verticalScrollBar().value())
+    def _update_time_indicator(self):
+        self._indicator_y = self._time_y(self._clock_minute) if 0 <= self._today_col < self._day_count else None
 
     def _position_cards(self):
         x, y = self.horizontalScrollBar().value(), self.verticalScrollBar().value()
@@ -718,7 +678,7 @@ class Timetable(QAbstractScrollArea):
             self._cards[key].setGeometry(rect.translated(-x, -y))
         self._lunch_handle.setGeometry(0, self._lunch_top - y, AXIS_WIDTH - GRID_RULE, self._lunch_height)
         self._lunch_handle.setVisible(self.lunch_collapsed and self._lunch_height > 0)
-        self._position_indicator()
+        self._update_time_indicator()
         if self._move_position is not None:
             self._position_move_preview()
         self._dates.update()
@@ -1008,11 +968,35 @@ class Timetable(QAbstractScrollArea):
             p.fillRect(right - GRID_RULE, 0, GRID_RULE, self._total_height, rule)
         for top, height in zip(self._row_tops, self._row_heights):
             p.fillRect(0, top + height - GRID_RULE, self._day_edges[-1], GRID_RULE, rule)
+        y = self._indicator_y
+        time_in_lunch = y is not None and self._lunch_top <= y < self._lunch_top + self._lunch_height
         if self._lunch_height:
-            self._paint_lunch(p, c)
+            self._paint_lunch(p, c, time_in_lunch)
+        if y is not None and not time_in_lunch:
+            self._paint_time_line(p, c)
         if self._drag_range:
             self._paint_selection(p)
         p.end()
+
+    @staticmethod
+    def _paint_time_guide(p, color, left, right, y):
+        faint = QColor(color)
+        faint.setAlphaF(TIME_GUIDE_OPACITY)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(faint, 1, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
+        p.drawLine(QPointF(left, y), QPointF(right, y))
+
+    def _paint_time_line(self, p, c):
+        # Viewport paint stays underneath the course widgets, including their text.
+        y = self._indicator_y
+        self._paint_time_guide(p, c["accent"], 0, self._day_edges[-1], y)
+        left, right = self._day_edges[self._today_col:self._today_col + 2]
+        blue = QColor(c["accent"])
+        p.setPen(QPen(blue, 1.35, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
+        p.drawLine(QPointF(left, y), QPointF(right, y))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(blue)
+        p.drawEllipse(QPointF(left + CARD_MARGIN / 2, y), 2.5, 2.5)
 
     def _paint_selection(self, p: QPainter):
         box = self._span_preview_rect(*self._drag_range)
@@ -1043,14 +1027,31 @@ class Timetable(QAbstractScrollArea):
         start = self.semester.periods[first - 1].start
         end = self.semester.periods[last - 1].end
         label = tr("timetable.selection_preview", periods=periods, start=start, end=end)
-        p.setPen(QColor(c["accent"] if dashed else c["accent_hover"]))
+        times = f"{start}–{end}"
         p.setFont(_font(self, 11, QFont.Weight.DemiBold))
-        if p.fontMetrics().horizontalAdvance(label) <= label_box.width():
-            p.drawText(label_box, Qt.AlignmentFlag.AlignCenter, label)
-        else:
+        metrics = p.fontMetrics()
+        label_width = metrics.horizontalAdvance(label) + 12
+        split = label_width > label_box.width()
+        if split:
+            label_width = max(metrics.horizontalAdvance(periods), metrics.horizontalAdvance(times)) + 12
+        caption_height = 32 if split else 20
+        caption_width = min(label_width, label_box.width())
+        caption = QRectF(label_box.center().x() - caption_width / 2, label_box.center().y() - caption_height / 2,
+                         caption_width, caption_height)
+        # The drag caption stays readable over both course cards and a translucent canvas.
+        p.save()
+        p.setClipRect(box.intersected(visible))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(c["accent_soft"]))
+        p.drawRoundedRect(caption, 6, 6)
+        p.setPen(QColor(c["accent"]))
+        if split:
             p.drawText(label_box.translated(0, -7), Qt.AlignmentFlag.AlignCenter, periods)
             p.setFont(_font(self, 10))
-            p.drawText(label_box.translated(0, 7), Qt.AlignmentFlag.AlignCenter, f"{start}–{end}")
+            p.drawText(label_box.translated(0, 7), Qt.AlignmentFlag.AlignCenter, times)
+        else:
+            p.drawText(label_box, Qt.AlignmentFlag.AlignCenter, label)
+        p.restore()
 
     def _lunch_label(self):
         if self.semester is not None:
@@ -1063,7 +1064,7 @@ class Timetable(QAbstractScrollArea):
     def _lunch_tooltip(self):
         return f"{tr('main.expand_noon')} · {self._lunch_label()}"
 
-    def _paint_lunch(self, p: QPainter, c: dict):
+    def _paint_lunch(self, p: QPainter, c: dict, time_in_lunch: bool):
         width, y, h = self._day_edges[-1], self._lunch_top, self._lunch_height
         band = QRect(0, y, width, h)
         background = self._canvas_fill(c["accent_soft"] if self._lunch_hover else c["header"],
@@ -1082,6 +1083,8 @@ class Timetable(QAbstractScrollArea):
         divider = QColor(c["divider"])
         p.fillRect(0, y - GRID_RULE, width, GRID_RULE, divider)
         p.fillRect(0, y + h - GRID_RULE, width, GRID_RULE, divider)
+        if time_in_lunch:
+            self._paint_time_line(p, c)
         p.setPen(QColor(c["accent"] if self._lunch_hover else c["muted"]))
         p.drawText(label_box, Qt.AlignmentFlag.AlignCenter, label)
 
@@ -1089,6 +1092,8 @@ class Timetable(QAbstractScrollArea):
         p = QPainter(widget)
         c = colors()
         p.fillRect(widget.rect(), self._canvas_fill(c["surface"] if area == "axis" else c["header"]))
+        if area in ("corner", "axis"):
+            p.fillRect(widget.width() - GRID_RULE, 0, GRID_RULE, widget.height(), QColor(c["line"]))
         if area == "corner":
             p.setFont(_font(self, 12, QFont.Weight.Medium))
             p.setPen(QColor(c["muted"]))
@@ -1098,8 +1103,6 @@ class Timetable(QAbstractScrollArea):
                 self._paint_dates(p, c)
             else:
                 self._paint_axis(p, c)
-        if area in ("corner", "axis"):
-            p.fillRect(widget.width() - GRID_RULE, 0, GRID_RULE, widget.height(), QColor(c["line"]))
         if area in ("corner", "dates"):
             p.fillRect(0, widget.height() - GRID_RULE, widget.width(), GRID_RULE, QColor(c["divider"]))
         p.end()
@@ -1128,9 +1131,9 @@ class Timetable(QAbstractScrollArea):
                 pill_width = p.fontMetrics().horizontalAdvance(date_text) + 18
                 date_box = QRectF(center - pill_width / 2, 29, pill_width, 22)
                 p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(c["accent"]))
+                p.setBrush(QColor(c["accent_solid"]))
                 p.drawRoundedRect(date_box, 11, 11)
-            p.setPen(QColor(c["on_accent"] if today else c["muted"]))
+            p.setPen(QColor(c["on_accent_solid"] if today else c["muted"]))
             p.drawText(date_box, Qt.AlignmentFlag.AlignCenter, date_text)
         p.restore()
 
@@ -1182,12 +1185,9 @@ class Timetable(QAbstractScrollArea):
         p.restore()
 
     def _paint_time_pill(self, p: QPainter, c: dict, box: QRectF):
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(QPen(QColor(c["accent"]), 1.5))
-        y = box.center().y()
-        p.drawLine(QPointF(box.right(), y), QPointF(AXIS_WIDTH, y))
+        self._paint_time_guide(p, c["accent"], box.right(), AXIS_WIDTH, box.center().y())
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(c["accent"]))
+        p.setBrush(QColor(c["accent_solid"]))
         p.drawRoundedRect(box, 9, 9)
-        p.setPen(QColor(c["on_accent"]))
+        p.setPen(QColor(c["on_accent_solid"]))
         p.drawText(box, Qt.AlignmentFlag.AlignCenter, self._clock_text)

@@ -2,14 +2,15 @@ import unittest
 from datetime import date, datetime
 from unittest.mock import patch
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from i18n import get_language, set_language, tr
 from models import Course, Semester, default_periods
 from ui.next_class import NextClassCard
-from ui.theme import apply_light_theme
+from ui.theme import apply_application_theme, apply_light_theme, course_colors, course_ink, is_dark
 
 
 class StatusCardTest(unittest.TestCase):
@@ -27,8 +28,8 @@ class StatusCardTest(unittest.TestCase):
         self.card.show()
         self.card._timer.stop()
         semester = Semester("term", "Term", date(2026, 8, 31), 18, default_periods(), courses=[
-            Course(id="class", name="Class", start_period=1, end_period=2),
-            Course(id="event", name="Event", kind="event", start_period=3, end_period=3),
+            Course(id="class", name="Class", start_period=1, end_period=2, color="mint_green"),
+            Course(id="event", name="Event", kind="event", start_period=3, end_period=3, color="coral_orange"),
             Course(id="note", name="Note", kind="note", start_period=4, end_period=4),
         ])
         self.card.set_semester(semester)
@@ -50,6 +51,12 @@ class StatusCardTest(unittest.TestCase):
             self.assertEqual(self.card.clock_label.width(), width)
             self.assertEqual(self.card.unit_label.x(), caption_x)
             self.assertLessEqual(self.card.clock_label.fontMetrics().horizontalAdvance(text), width)
+
+    def test_course_name_wraps_a_complete_word_onto_the_second_line(self):
+        name = self.card.name_label
+        name.setFixedWidth(name.fontMetrics().horizontalAdvance("程序设计 / Programmi"))
+        name.set_detail("程序设计 / Programming")
+        self.assertEqual(name.text(), "程序设计 /\nProgramming")
 
     def test_class_stays_active_across_period_break_and_opens_timetable(self):
         self.refresh(8, 50)
@@ -93,6 +100,36 @@ class StatusCardTest(unittest.TestCase):
         self.assertFalse(self.card.kind_label.isVisible())
         self.assertFalse(self.card.progress.isVisible())
         self.assertEqual(self.card.cursor().shape(), Qt.CursorShape.ArrowCursor)
+
+    def test_actionable_card_draws_its_course_accent_and_location_arrow(self):
+        def palette_at(point):
+            grab = self.card.grab()
+            return grab.toImage().pixelColor(point * grab.devicePixelRatio())
+
+        self.addCleanup(apply_light_theme, self.app)
+        for mode in ("light", "dark", "system"):
+            with self.subTest(mode=mode):
+                apply_application_theme(self.app, mode)
+                self.card.apply_theme()
+                self.refresh(8, 50)
+                arrow = self.card.action_icon
+                rail = QPoint(5, self.card.height() // 2)
+                progress = self.card.progress.mapTo(self.card, QPoint(8, 2))
+                self.assertTrue(arrow.isVisible())
+                self.assertGreater(arrow.x(), self.card.title.x() + self.card.title.width())
+                active_color = QColor(course_colors("mint_green")[1])
+                self.assertEqual(palette_at(rail), active_color)
+                progress_color = active_color if is_dark() else QColor(course_ink("mint_green"))
+                self.assertEqual(palette_at(progress), progress_color)
+
+                self.refresh(9, 40)
+                self.assertTrue(arrow.isVisible())
+                self.assertEqual(self.card.accessibleDescription(), tr("next.show_in_timetable", name="Event"))
+                self.assertEqual(palette_at(QPoint(5, self.card.height() // 2)), QColor(course_colors("coral_orange")[1]))
+
+                self.refresh(10, 45)
+                self.assertTrue(arrow.isHidden())
+                self.assertNotEqual(palette_at(QPoint(5, self.card.height() // 2)), active_color)
 
 
 if __name__ == "__main__":

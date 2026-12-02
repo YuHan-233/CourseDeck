@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 from i18n import get_language, set_language
 from models import Course, Semester, default_periods
 from ui.theme import apply_application_theme, colors, course_colors, course_ink, is_dark
-from ui.timetable import Timetable
+from ui.timetable import CARD_PAD_X, CARD_PAD_Y, PIN_SPACE, TEXT_GAP, Timetable
 
 
 class TimetableTests(unittest.TestCase):
@@ -269,13 +269,79 @@ class TimetableTests(unittest.TestCase):
                 period_interior = range(top + 1, period_bottom - 1)
                 outside_pill = [y for y in period_interior if abs(y + 0.5 - self.table._indicator_y) > 11]
                 axis_interior = range(2, self.table._axis.width() - 2)
-                self.assertIn(QColor(colors()["accent"]), pixels(after, range(25, 70), period_interior))
+                self.assertIn(QColor(colors()["accent_solid"]), pixels(after, range(25, 70), period_interior))
                 original_colors = {color.name() for color in pixels(before, axis_interior, outside_pill)}
                 remaining_colors = {color.name() for color in pixels(after, axis_interior, outside_pill)}
                 self.assertNotEqual(original_colors, {QColor(background).name()})
                 self.assertEqual(remaining_colors, {QColor(background).name()})
                 next_row = range(following_top, following_top + self.table._row_heights[1])
                 self.assertEqual(pixels(before, range(4, 70), next_row), pixels(after, range(4, 70), next_row))
+
+    def test_current_time_guide_connects_axis_and_grid_below_active_card_text(self):
+        card = self.table._cards[self.course.id]
+        axis_right = self.table._axis.geometry().right()
+        grid_origin = self.viewport.mapTo(self.table, QPoint())
+        current_time = datetime(2026, 9, 1, 8, 15)
+        past_title = datetime(2026, 9, 1, 8, 35)
+        before_period = datetime(2026, 9, 1, 7, 55)
+
+        for opacity in (100, 0):
+            with self.subTest(opacity=opacity):
+                self.table.set_background_opacity(opacity)
+                self.table.refresh_clock(before_period)
+                before = self.table.grab()
+                self.table.refresh_clock(current_time)
+                after = self.table.grab()
+                image, previous = after.toImage(), before.toImage()
+                dpr = after.devicePixelRatio()
+                row = int(self.table._indicator_y)
+                y = grid_origin.y() + row
+                today_left = grid_origin.x() + self.table._day_edges[1]
+                self.assertTrue(card.active)
+                self.assertLess(row - card.y(), CARD_PAD_Y + card._title_height)
+                self.assertGreaterEqual(row - card.y(), CARD_PAD_Y)
+
+                def column(x, source):
+                    return [source.pixelColor(QPoint(x, y + offset) * dpr) for offset in (-1, 0, 1)]
+
+                third_day = grid_origin.x() + self.cell_point(3, 1).x()
+                for x in (axis_right, grid_origin.x(), third_day):
+                    self.assertNotEqual(column(x, image), column(x, previous))
+                    self.assertNotIn(QColor(colors()["accent"]), column(x, image))
+                self.assertIn(QColor(colors()["accent"]), column(today_left + 1, image))
+
+                self.table.refresh_clock(past_title)
+                self.assertTrue(card.active)
+                same_card = self.table.grab().toImage()
+                for x in range(CARD_PAD_X, card.width() - CARD_PAD_X):
+                    local = QPoint(x, row - card.y())
+                    physical = card.mapTo(self.table, local) * dpr
+                    self.assertEqual(image.pixelColor(physical), same_card.pixelColor(physical))
+
+    def test_two_period_card_draws_left_aligned_summary_only_if_it_fits(self):
+        course = Course(name="Lab", teacher="Teacher Y", location="Room B", weekday=3,
+                        start_period=2, end_period=3, end_week=16)
+        self.semester.courses.append(course)
+        self.table.set_schedule(self.semester, 1, True)
+        self.table.refresh_clock(datetime(2026, 9, 1, 7, 55))
+        card = self.table._cards[course.id]
+        summary = card.grab()
+        self.assertEqual(card._summary, course.teacher)
+        with patch.object(card, "_summary", ""):
+            plain = card.grab()
+        image, baseline = summary.toImage(), plain.toImage()
+        dpr = summary.devicePixelRatio()
+        changed = {(x, y) for y in range(image.height()) for x in range(image.width())
+                   if image.pixel(x, y) != baseline.pixel(x, y)}
+        self.assertTrue(changed)
+        self.assertLess(min(x for x, _ in changed) / dpr, CARD_PAD_X + PIN_SPACE)
+        summary_y = CARD_PAD_Y + card._title_height + card._place_height + 2 * TEXT_GAP
+        self.assertGreaterEqual(min(y for _, y in changed) / dpr, summary_y - 1)
+
+        card.resize(card.width(), summary_y + CARD_PAD_Y)
+        compact = card.grab().toImage()
+        with patch.object(card, "_summary", ""):
+            self.assertEqual(compact, card.grab().toImage())
 
     def test_theme_refresh_recolors_the_existing_canvas_and_card(self):
         self.addCleanup(apply_application_theme, self.app, "dark" if is_dark() else "light")
@@ -328,8 +394,7 @@ class TimetableTests(unittest.TestCase):
         self.table.refresh_clock(datetime(2026, 9, 1, 8, 50))
         self.assertTrue(card.active)
         self.assertEqual(self.table._clock_text, "08:50")
-        indicator = self.table._indicator
-        self.assertAlmostEqual(self.table._indicator_y, indicator.y() + indicator._y)
+        self.assertAlmostEqual(self.table._indicator_y, self.table._row_heights[0])
         self.table.refresh_clock(datetime(2026, 9, 1, 10, 45))
         self.assertFalse(card.active)
         self.table.resize(550, 350)

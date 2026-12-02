@@ -28,9 +28,12 @@ _HWND_TOP = 0
 _HWND_TOPMOST = -1
 _HWND_NOTOPMOST = -2
 _DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+_DWMWA_WINDOW_CORNER_PREFERENCE = 33
 _DWMWA_CAPTION_COLOR = 35
 _DWMWA_TEXT_COLOR = 36
 _DWMWA_SYSTEMBACKDROP_TYPE = 38
+_DWMWCP_DEFAULT = 0
+_DWMWCP_ROUND = 2
 
 
 def _bind(dll, name, result, *arguments):
@@ -298,6 +301,8 @@ def set_frost(hwnd: int, enabled: bool, dark: bool) -> bool:
         attribute = _dwm_set_attribute()
         extend = _bind(dwm, "DwmExtendFrameIntoClientArea", w.LONG, w.HWND, ctypes.POINTER(_Margins))
         _apply_immersive_mode(attribute, hwnd, dark)
+        corner = ctypes.c_int(_DWMWCP_ROUND if enabled else _DWMWCP_DEFAULT)
+        attribute(hwnd, _DWMWA_WINDOW_CORNER_PREFERENCE, ctypes.byref(corner), ctypes.sizeof(corner))
         backdrop = ctypes.c_int(3 if enabled else 1)  # DWMSBT_TRANSIENTWINDOW / DWMSBT_NONE
         status = attribute(hwnd, _DWMWA_SYSTEMBACKDROP_TYPE, ctypes.byref(backdrop), ctypes.sizeof(backdrop))
         if status < 0 and enabled:
