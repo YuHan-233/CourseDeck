@@ -4,7 +4,7 @@ import calendar
 from datetime import date, timedelta
 
 from PySide6.QtCore import QDate, QLocale, QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
     QVBoxLayout, QWidget,
@@ -116,12 +116,14 @@ def brand_icon():
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     p.scale(4, 4)
     p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(colors()["accent"]))
+    palette = colors()
+    p.setBrush(QColor(palette["accent"]))
     p.drawRoundedRect(QRectF(0, 0, 32, 32), 8.5, 8.5)
     # 三条错落的书脊，呼应周表中的跨节卡片。
-    for x, y, h, shade in ((7, 8, 13, "#FFFFFF"), (13.5, 11, 13, "#D5E7FF"),
-                            (20, 7, 12, "#A4CAFF")):
-        p.setBrush(QColor(shade))
+    for x, y, h, opacity in ((7, 8, 13, 255), (13.5, 11, 13, 210), (20, 7, 12, 165)):
+        ink = QColor(palette["on_accent"])
+        ink.setAlpha(opacity)
+        p.setBrush(ink)
         p.drawRoundedRect(QRectF(x, y, 4.8, h), 2, 2)
     p.end()
     return QIcon(canvas)
@@ -145,9 +147,79 @@ def tint_button(item):
     if not item.property("symbol"):
         return
     palette = colors()
-    color = ("#FFFFFF" if item.property("role") == "primary" else
+    color = (palette["on_accent"] if item.property("role") == "primary" else
              palette["accent"] if item.isChecked() else palette["muted"])
     item.setIcon(icon(item.property("symbol"), color))
+
+
+class _MiniDay(QPushButton):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.day = None
+        self.in_week = self.scheduled = self.other_month = self.selected = self.today = False
+        self.setObjectName("miniDay")
+        self.setFixedSize(22, 23)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self.update()
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self.update()
+
+    def paintEvent(self, event):
+        if self.day is None:
+            return
+        palette = colors()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        bounds = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        if self.selected:
+            painter.setBrush(QColor(palette["accent_hover" if self.isDown() else "accent"]))
+            painter.drawEllipse(bounds)
+        elif self.isEnabled() and (self.underMouse() or self.isDown()):
+            painter.setBrush(QColor(palette["today_hover" if self.in_week else "hover"]))
+            painter.drawEllipse(bounds)
+        if self.hasFocus() or (self.today and not self.selected):
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(palette["text" if self.selected else "accent"]), 1))
+            painter.drawEllipse(bounds)
+
+        font = self.font()
+        font.setPixelSize(12)
+        if self.today or self.selected:
+            font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(font)
+        tint = ("on_accent" if self.selected else "hint" if not self.isEnabled()
+                else "accent" if self.today or self.in_week else "muted" if self.other_month else "text")
+        painter.setPen(QColor(palette[tint]))
+        text_bounds = QRectF(self.rect()).adjusted(0, 0, 0, -4 if self.scheduled else 0)
+        painter.drawText(text_bounds, Qt.AlignmentFlag.AlignCenter, self.text())
+        if self.scheduled:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(palette["on_accent" if self.selected else "accent"]))
+            painter.drawEllipse(QPointF(self.width() / 2, self.height() - 4), 1.45, 1.45)
+
+
+class _MiniDateGrid(QWidget):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.days = []
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(colors()["accent_soft"]))
+        for offset in range(0, len(self.days), 7):
+            week = [button for button in self.days[offset:offset + 7] if button.in_week]
+            if week:
+                band = QRectF(week[0].geometry().united(week[-1].geometry())).adjusted(0, 1, 0, -1)
+                painter.drawRoundedRect(band, band.height() / 2, band.height() / 2)
 
 
 class MiniCalendar(QFrame):
@@ -160,6 +232,7 @@ class MiniCalendar(QFrame):
         self.start = date.today()
         self.selected = self.start
         self.low = self.high = self.start
+        self.semester = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(2, 12, 2, 10)
         layout.setSpacing(6)
@@ -175,7 +248,9 @@ class MiniCalendar(QFrame):
         bar.addWidget(self.previous)
         bar.addWidget(self.next)
         layout.addLayout(bar)
-        grid = QGridLayout()
+        self.grid = _MiniDateGrid(self)
+        grid = QGridLayout(self.grid)
+        grid.setContentsMargins(0, 0, 0, 0)
         grid.setSpacing(1)
         self.weekday_labels = []
         for column in range(7):
@@ -183,18 +258,24 @@ class MiniCalendar(QFrame):
             label.setObjectName("miniDayName")
             label.setAlignment(Qt.AlignmentFlag.AlignCenter)
             grid.addWidget(label, 0, column)
+            grid.setColumnStretch(column, 1)
             self.weekday_labels.append(label)
         self.days = []
         for index in range(42):
-            day = QPushButton()
-            day.setObjectName("miniDay")
-            day.setFixedSize(22, 22)
-            day.setCursor(Qt.CursorShape.PointingHandCursor)
+            day = _MiniDay(self.grid)
             day.clicked.connect(lambda checked=False, b=day: self.datePicked.emit(b.day))
             grid.addWidget(day, index // 7 + 1, index % 7, Qt.AlignmentFlag.AlignCenter)
             self.days.append(day)
-        layout.addLayout(grid)
+        self.grid.days = self.days
+        layout.addWidget(self.grid)
         self.retranslate()
+
+    def apply_theme(self):
+        for control in (self.previous, self.next):
+            tint_button(control)
+        self.grid.update()
+        for day in self.days:
+            day.update()
 
     def retranslate(self):
         for control, key in ((self.previous, "calendar.previous"), (self.next, "calendar.next")):
@@ -206,8 +287,9 @@ class MiniCalendar(QFrame):
             label.setAccessibleName(tr(f"weekday.full.{day}"))
         self.redraw()
 
-    def select_week(self, start, low, high, selected_day=None):
+    def select_week(self, start, low, high, selected_day=None, *, semester=None):
         self.start, self.low, self.high = start, low, high
+        self.semester = semester
         if selected_day is not None:
             self.selected = selected_day
         elif not 0 <= (self.selected - start).days < 7:
@@ -231,30 +313,36 @@ class MiniCalendar(QFrame):
         self.next.setEnabled(self.month < self.high.replace(day=1))
         first = self.month - timedelta(days=self.month.weekday())
         today = date.today()
+        courses_by_day = {weekday: [] for weekday in range(1, 8)}
+        if self.semester is not None:
+            for course in self.semester.courses:
+                if course.kind in ("course", "event"):
+                    courses_by_day[course.weekday].append(course)
         for index, b in enumerate(self.days):
             ordinal = first.toordinal() + index
             if ordinal > date.max.toordinal():
+                b.day = None
                 b.setEnabled(False)
                 b.setText("")
                 b.setToolTip("")
                 b.setAccessibleName("")
-                state = "empty"
+                b.in_week = False
             else:
                 b.day = date.fromordinal(ordinal)
+                b.other_month = b.day.month != self.month.month
+                b.in_week = 0 <= (b.day - self.start).days < 7
+                b.selected = b.day == self.selected
+                b.today = b.day == today
+                b.setEnabled(self.low <= b.day <= self.high)
+                b.scheduled = (self.semester is not None and b.isEnabled() and not b.other_month
+                               and any(course.occurs(self.semester.week_of(b.day))
+                                       for course in courses_by_day[b.day.isoweekday()]))
                 b.setText(str(b.day.day))
                 full_date = QDate(b.day.year, b.day.month, b.day.day)
                 caption = locale.toString(full_date, QLocale.FormatType.LongFormat)
+                if b.scheduled:
+                    caption = tr("calendar.scheduled", date=caption)
                 b.setToolTip(caption)
                 b.setAccessibleName(caption)
-                b.setEnabled(self.low <= b.day <= self.high)
-                if b.day == self.selected:
-                    state = "selected"
-                elif b.day == today:
-                    state = "today"
-                elif 0 <= (b.day - self.start).days < 7:
-                    state = "week"
-                else:
-                    state = "other" if b.day.month != self.month.month else "normal"
-            b.setProperty("state", state)
-            b.style().unpolish(b)
-            b.style().polish(b)
+            b.update()
+        self.grid.update()

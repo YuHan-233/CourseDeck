@@ -6,14 +6,15 @@
 
 ## 简体中文
 
-CourseDeck 是一款用 Python 和 PySide6 编写的 Windows 桌面课表。它把课程、临时日程和备注整理到每周视图，支持将课表显示为桌面挂件。课表保存在本机。
+CourseDeck（课序）是一款面向 Windows 的本地课表与桌面挂件。用周课表安排课程、临时日程和格子备注，再从侧栏查看当前进度和下一项安排。
 
 ### 核心特性
 
-- 周课表支持单双周、自定义作息、午休折叠和当前时间标记，侧栏显示下一节课及倒计时。
-- 点击顶部的 **中 / EN** 即可切换界面语言，应用重新启动后会记住选择。
-- 支持多学期、课程搜索、八种主题色、桌面挂件和系统托盘。
-- 支持 JSON 备份与恢复，以及用于 Excel 的 CSV 导入、导出和模板。
+- 周课表支持单双周、自定义作息、折叠午休、收起空周末，以及预览非本周课程。小月历会标记有课程或日程的日期。
+- 拖选空白格可一次录入连续节次，拖动课程卡片可调整上课时段。表单提供冲突提示、自动补全和智能配色，课程列表支持排序、筛选和右键操作。
+- 浅色、深色和跟随系统三档主题可即时切换，界面支持简体中文和英语。侧栏实时显示课程或临时日程的倒计时与进度。
+- 挂件可浮动或嵌入 Windows 桌面，支持拖拽缩放、快捷切周、仅背景透明和控制栏自动隐藏。
+- 支持多学期管理、JSON 备份与恢复，以及可在 Excel 中编辑的 CSV 导入、导出和模板。
 
 ### 截图
 
@@ -35,12 +36,13 @@ python -m venv .venv
 .\.venv\Scripts\python.exe main.py
 ```
 
-以后也可以双击 **Start-CourseDeck.cmd**。点击空白课表格即可预填星期和节次，也可按 `Ctrl+N` 新建课程。点击课表卡片可编辑，点击左下角月历可跳转日期。
+以后也可以双击 **Start-CourseDeck.cmd**。点击空白格或按 `Ctrl+N` 新建课程，点击课表卡片打开编辑器，点击小月历跳转日期。使用 `Alt+←` 和 `Alt+→` 切周、`Ctrl+T` 回本周、`Ctrl+F` 搜索。使用 `Ctrl+Z` 和 `Ctrl+Y` 撤销或重做本次运行中的课程变更。
 
 ### 数据与备份
 
 - 首次启动时，程序从 `data/schedule.example.json` 初始化 `data/schedule.json`。示例课程采用中英并列名称，可在「学期与作息」修改示例学期的首周日期。课程名、地点等自行填写的内容会按原文显示。
-- 课程、作息和界面语言 `settings.language` 保存在 `data/schedule.json`。挂件不透明度和置顶设置保存在 `data/window.ini`，这些本地文件均由 Git 忽略。
+- 课程、作息和界面语言 `settings.language` 保存在 schema v1 的 `data/schedule.json`。主题、窗口位置和大小、挂件及周课表显示偏好保存在 `data/window.ini`。这些本地文件均由 Git 忽略。
+- 从旧版升级时，在原文件夹中替换 EXE 即可沿用课表和偏好。如果换到新目录，请一并复制旧目录下的 `data/` 文件夹。
 - 「数据管理 → 导出 JSON」备份所有学期。在「恢复备份」中点击「选择备份」，校验后会提示替换课表，并保留当前界面语言。
 - 「保存模板」生成可在 Excel 中编辑的 CSV。模板沿用「课程名称」「星期」「开始节次」「结束节次」等中文列名。导入目标为当前学期，发现错误时可根据提示的行号修正后重试。
 
@@ -50,10 +52,10 @@ python -m venv .venv
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install pyinstaller
-.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --windowed --name CourseDeck --hidden-import PySide6.QtSvg --add-data 'data/schedule.example.json:data' --add-data 'ui/icons:ui/icons' main.py
+.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --windowed --name CourseDeck-Windows-x64 --version-file packaging/version_info.txt --hidden-import PySide6.QtSvg --add-data 'data/schedule.example.json:data' --add-data 'ui/icons:ui/icons' main.py
 ```
 
-在 `dist/CourseDeck.exe` 找到可执行文件。请将它放在可写目录，程序会在同目录的 `data/` 下创建课表和挂件设置。打包命令只嵌入示例课表及界面资源。 [PyInstaller 打包文档](https://pyinstaller.org/en/stable/usage.html)
+在 `dist/CourseDeck-Windows-x64.exe` 找到可执行文件。请将它放在可写目录，程序会在同目录的 `data/` 下创建课表和界面设置。打包命令只嵌入示例课表及界面资源。 [PyInstaller 打包文档](https://pyinstaller.org/en/stable/usage.html)
 
 ### 源码与许可证
 
@@ -61,14 +63,15 @@ python -m venv .venv
 
 ## English
 
-CourseDeck is a Windows desktop timetable built with Python and PySide6. It brings classes, one-off events, and notes together in a weekly view that can also run as a desktop widget. Your timetable is stored locally.
+CourseDeck is a local Windows timetable and desktop widget. Arrange classes, one-off events, and cell notes in a weekly view, then check what's in progress and what's next from the sidebar.
 
 ### Features
 
-- Weekly view with odd/even week rules, custom periods, a collapsible lunch break, and a current-time marker. The sidebar shows your next class and a countdown.
-- Switch between Simplified Chinese and English with **中 / EN** in the top toolbar. CourseDeck remembers your choice across restarts.
-- Manage multiple terms, search courses, choose from eight course colors, and access widget mode from the system tray.
-- Back up and restore terms with JSON, or import and export an Excel-compatible CSV.
+- Set odd/even week rules and custom periods, fold the lunch break, hide empty weekends, and preview off-week classes. The mini calendar marks dates with classes or events.
+- Drag over empty cells to add consecutive periods or drag a card to move an entry. The editor offers conflict hints, autocomplete, and smart colors. The course list supports sorting, filters, and a context menu.
+- Switch instantly between light, dark, and system themes in either Simplified Chinese or English. The sidebar shows live countdowns and progress for classes and events.
+- Float the widget or embed it on the Windows desktop. Resize it, switch weeks, adjust the background opacity, and auto-hide its controls.
+- Manage multiple terms, back up and restore with JSON, or use Excel-compatible CSV import, export, and templates.
 
 ### Screenshots
 
@@ -90,12 +93,13 @@ python -m venv .venv
 .\.venv\Scripts\python.exe main.py
 ```
 
-You can also double-click **Start-CourseDeck.cmd** after setup. Click an empty timetable cell to prefill its day and period, or press `Ctrl+N` to create a course. Click a card to edit it, and select a date in the mini calendar to jump to that week.
+You can also double-click **Start-CourseDeck.cmd** after setup. Click an empty cell or press `Ctrl+N` to add a course. Click a card to edit it or select a date in the mini calendar to jump to its week. Use `Alt+Left` and `Alt+Right` to switch weeks, `Ctrl+T` for the current week, and `Ctrl+F` to search. Use `Ctrl+Z` and `Ctrl+Y` to undo or redo course changes during the current session.
 
 ### Data and backups
 
 - On first launch, CourseDeck uses `data/schedule.example.json` to create `data/schedule.json`. The example uses bilingual course names. You can edit the example start date under **Term & Periods**. User-entered names and locations appear as written.
-- Courses, periods, and the interface language (`settings.language`) are stored in `data/schedule.json`. Widget opacity and pinning are stored in `data/window.ini`. Git ignores both local files.
+- Courses, periods, and the interface language (`settings.language`) are stored in the schema v1 file `data/schedule.json`. Theme, window geometry, widget, and timetable display preferences are stored in `data/window.ini`. Git ignores both local files.
+- To upgrade, replace the EXE in its existing folder to keep your schedule and preferences. If you move to a new folder, copy the old `data/` directory with it.
 - Use **Data Management → Export JSON** to back up all terms. In **Restore Backup**, click **Choose Backup** to select a file. CourseDeck validates it before asking to replace the schedule and keeps your current interface language.
 - Use **Save Template** to create a CSV you can edit in Excel. For compatibility, the template uses the existing Chinese column names, including `课程名称` (course name), `星期` (weekday), `开始节次` (start period), and `结束节次` (end period). Imports apply to the active term and report the row number for any error.
 
@@ -105,10 +109,10 @@ After installing the dependencies in the quick start, run these commands from th
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install pyinstaller
-.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --windowed --name CourseDeck --hidden-import PySide6.QtSvg --add-data 'data/schedule.example.json:data' --add-data 'ui/icons:ui/icons' main.py
+.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --windowed --name CourseDeck-Windows-x64 --version-file packaging/version_info.txt --hidden-import PySide6.QtSvg --add-data 'data/schedule.example.json:data' --add-data 'ui/icons:ui/icons' main.py
 ```
 
-Find the executable at `dist/CourseDeck.exe`. Keep it in a writable folder so CourseDeck can create its `data/` directory alongside it. The build embeds the example schedule and UI assets. [PyInstaller usage documentation](https://pyinstaller.org/en/stable/usage.html)
+Find the executable at `dist/CourseDeck-Windows-x64.exe`. Keep it in a writable folder so CourseDeck can create its `data/` directory alongside it. The build embeds the example schedule and UI assets. [PyInstaller usage documentation](https://pyinstaller.org/en/stable/usage.html)
 
 ### Source and license
 

@@ -4,7 +4,7 @@ import hashlib
 import os
 import sys
 
-from PySide6.QtCore import QLibraryInfo, QLocale, QLockFile, Qt, QTranslator
+from PySide6.QtCore import QLibraryInfo, QLocale, QLockFile, QSettings, QTranslator
 from PySide6.QtGui import QAction
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 from i18n import DEFAULT_LANGUAGE, set_language, tr
 from storage import DEFAULT_PATH, import_backup, load_schedule, save_schedule
 from ui.main_window import MainWindow
-from ui.theme import apply_light_theme
+from ui.theme import DEFAULT_THEME, THEME_KEY, apply_application_theme
 from ui.widgets import brand_icon
 
 
@@ -54,6 +54,8 @@ class Tray:
         self.app = app
         self.window = window
         self.icon = QSystemTrayIcon(brand_icon(), window)
+        window.windowIconChanged.connect(self.icon.setIcon)
+        window.windowIconChanged.connect(app.setWindowIcon)
         self.menu = QMenu()
         self.toggle_action = QAction(self.menu)
         self.toggle_action.triggered.connect(self.toggle_visible)
@@ -102,11 +104,10 @@ class Tray:
 
 
 def main():
-    # 文件选择及消息框使用同一套浅色 Qt 控件，包括系统启用深色时。
-    QApplication.setAttribute(Qt.ApplicationAttribute.AA_DontUseNativeDialogs)
     app = QApplication(sys.argv)
     app.setApplicationName("CourseDeck")
-    apply_light_theme(app)
+    settings = QSettings(str(DEFAULT_PATH.with_name("window.ini")), QSettings.Format.IniFormat)
+    apply_application_theme(app, settings.value(THEME_KEY, DEFAULT_THEME, type=str))
     translator = QTranslator(app)
     translator.load("qtbase_zh_CN", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath))
     locale = apply_language(app, translator, DEFAULT_LANGUAGE)
@@ -157,6 +158,7 @@ def main():
         window.languageChanged.connect(update_language)
         server.newConnection.connect(activate_existing)
         app.aboutToQuit.connect(tray.icon.hide)
+        app.aboutToQuit.connect(window.save_window_geometry)
         app.aboutToQuit.connect(window.layer.detach)
         window.show()
         return app.exec()

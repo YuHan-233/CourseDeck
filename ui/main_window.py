@@ -1,37 +1,109 @@
 """课序主窗口，负责串联周课表、编辑器、数据文件和桌面模式。"""
 
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QSettings, QSize, QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QShortcut, QKeySequence
+from PySide6.QtCore import (
+    QByteArray, QCollator, QEvent, QLocale, QPoint, QRect, QRectF, QSettings,
+    QSize, QTimer, QUrl, Qt, Signal,
+)
+from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QComboBox, QDialog, QFileDialog, QFrame,
-    QGraphicsDropShadowEffect, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox,
-    QPushButton, QScrollArea, QStackedWidget, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget,
+    QAbstractItemView, QAbstractSlider, QAbstractSpinBox, QApplication, QComboBox, QDialog, QFileDialog, QFrame,
+    QGraphicsDropShadowEffect, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
+    QPlainTextEdit, QPushButton, QScrollArea, QStackedWidget, QStyledItemDelegate, QStyle,
+    QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from i18n import get_language, set_language, tr
-from models import make_semester
+from models import COLORS, KINDS, PARITIES, Course, make_semester
 from storage import (
     DEFAULT_PATH, export_backup, export_csv, import_backup, import_csv,
     save_schedule, write_csv_template,
 )
-from ui.course_dialog import CourseDialog
-from ui.desktop import DesktopLayer, set_frost, set_light_titlebar
+from ui.course_dialog import CourseDialog, _EditorDialog, confirm_removal
+from ui.desktop import DesktopLayer, set_frost, set_titlebar_theme
 from ui.next_class import NextClassCard
 from ui.settings_dialog import PeriodsDialog, SemesterDialog
-from ui.theme import colors, course_colors
+from ui.theme import DEFAULT_THEME, THEME_KEY, THEME_MODES, apply_application_theme, colors, course_colors, is_dark
 from ui.timetable import Timetable
-from ui.widget_controls import WidgetControls
+from ui.toast import Toast
+from ui.widget_controls import WidgetControlDock, WidgetControls, WidgetResizeHandle
 from ui.widgets import MiniCalendar, brand_icon, button, icon, tint_button
 
 
 PAGES = ("main.weekly_schedule", "main.course_list", "main.term_periods", "main.data_management")
 LIST_HEADERS = ("name", "time", "location", "teacher", "weeks", "type")
+NORMAL_MINIMUM = QSize(840, 565)
+WIDGET_MINIMUM = QSize(520, 315)
+LEFT, TOP, RIGHT, BOTTOM = Qt.Edge.LeftEdge, Qt.Edge.TopEdge, Qt.Edge.RightEdge, Qt.Edge.BottomEdge
+
+
+@dataclass
+class _CourseChange:
+    semester_id: str
+    before: list[Course]
+    after: list[Course]
+
+
+class _WidgetSurface(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.opacity = 100
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.property("glass"):
+            palette = colors()
+            fill = QColor(palette["surface"])
+            fill.setAlpha(round(self.opacity * 255 / 100))
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setBrush(fill)
+            painter.setPen(QPen(QColor(palette["divider"]), 1))
+            painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 12, 12)
+
+
+class _RecordItem(QTableWidgetItem):
+    def __init__(self, text, course_id, sort_key):
+        super().__init__(text or "—")
+        self.setData(Qt.ItemDataRole.UserRole, course_id)
+        self.setToolTip(self.text())
+        self.sort_key = sort_key
+
+    def __lt__(self, other):
+        return self.sort_key < other.sort_key
+
+
+class _RecordHover(QStyledItemDelegate):
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        if index.row() == self.parent().hover_row:
+            option.state |= QStyle.StateFlag.State_MouseOver
+
+
+class _RecordsTable(QTableWidget):
+    def __init__(self):
+        super().__init__(0, len(LIST_HEADERS))
+        self.hover_row = -1
+        self.setMouseTracking(True)
+        self.setItemDelegate(_RecordHover(self))
+
+    def set_hover_row(self, row):
+        if self.hover_row != row:
+            self.hover_row = row
+            self.viewport().update()
+
+    def mouseMoveEvent(self, event):
+        self.set_hover_row(self.rowAt(event.position().toPoint().y()))
+        super().mouseMoveEvent(event)
+
+    def viewportEvent(self, event):
+        if event.type() == QEvent.Type.Leave:
+            self.set_hover_row(-1)
+        return super().viewportEvent(event)
 
 
 def label(text, name):
@@ -57,23 +129,37 @@ class MainWindow(QMainWindow):
         self.schedule = schedule
         self.path = Path(path)
         self.window_settings = QSettings(str(self.path.with_name("window.ini")), QSettings.Format.IniFormat)
+        self.theme_mode = self.window_settings.value(THEME_KEY, DEFAULT_THEME, type=str)
+        if self.theme_mode not in THEME_MODES:
+            self.theme_mode = DEFAULT_THEME
+        apply_application_theme(QApplication.instance(), self.theme_mode)
         self._prefer_pinned = self.window_settings.value("widget/pinned", True, type=bool)
+        self.widget_background_only = self.window_settings.value("widget/backgroundOnly", True, type=bool)
+        self.widget_auto_hide = self.window_settings.value("widget/autoHide", False, type=bool)
         self.week = self.current_week()
-        self.lunch_collapsed = False
+        self.lunch_collapsed = self.window_settings.value("view/lunchCollapsed", False, type=bool)
+        self.hide_empty_weekends = self.window_settings.value("view/hideEmptyWeekends", False, type=bool)
+        self.show_outside_week = self.window_settings.value("view/showOutsideWeek", False, type=bool)
         self.widget_mode = False
-        self._widget_geometry = None
+        self._widget_geometry = self.window_settings.value("widget/geometry", QRect(), type=QRect)
         self.layer = DesktopLayer()
         self.tray_available = False
         self.exiting = False
         self._drag = None
+        self._resize = None
+        self._changing_mode = False
         self._today = date.today()
+        self._undo: list[_CourseChange] = []
+        self._redo: list[_CourseChange] = []
+        self._toast_message = None
         self.action_rows = []
+        self.setObjectName("courseDeckWindow")
         self.setWindowIcon(brand_icon())
-        self.setMinimumSize(840, 565)
+        self.setMinimumSize(NORMAL_MINIMUM)
         available = self.screen().availableGeometry()
         self.resize(min(1460, int(available.width() * .94)),
                     min(980, int(available.height() * .92)))
-        self.base = QWidget()
+        self.base = _WidgetSurface()
         self.base.setObjectName("base")
         self.setCentralWidget(self.base)
         shell = row(self.base, spacing=0)
@@ -105,15 +191,26 @@ class MainWindow(QMainWindow):
         self.pages.addWidget(self.build_list())
         self.pages.addWidget(self.build_settings())
         self.pages.addWidget(self.build_data())
+        self.toast = Toast(self.base)
+        self.resize_handles = self.build_resize_handles()
         self.next_class.set_semester(self.semester)
         self.show_week()
         self.retranslate()
         self.apply_theme()
-        self.shortcut = QShortcut(QKeySequence("Ctrl+N"), self)
-        self.shortcut.activated.connect(self.add_course)
+        self.build_shortcuts()
+        QApplication.instance().styleHints().colorSchemeChanged.connect(
+            self.system_theme_changed, Qt.ConnectionType.QueuedConnection)
         self.day_timer = QTimer(self, interval=30_000)
         self.day_timer.timeout.connect(self.roll_date)
         self.day_timer.start()
+        normal_geometry = self.window_settings.value("main/geometry", QByteArray(), type=QByteArray)
+        if normal_geometry:
+            self.restoreGeometry(normal_geometry)
+        normal_state = self.window_settings.value("main/state", QByteArray(), type=QByteArray)
+        if normal_state:
+            self.restoreState(normal_state)
+        self.geometry_timer = QTimer(self, interval=250, singleShot=True)
+        self.geometry_timer.timeout.connect(self.save_window_geometry)
 
     @property
     def semester(self):
@@ -135,9 +232,8 @@ class MainWindow(QMainWindow):
         layout.setSpacing(4)
         branding = QWidget()
         brand = row(branding, (4, 0, 0, 0), 10)
-        logo = QLabel()
-        logo.setPixmap(brand_icon().pixmap(39, 39))
-        brand.addWidget(logo)
+        self.logo = QLabel()
+        brand.addWidget(self.logo)
         names = QVBoxLayout()
         names.setSpacing(0)
         self.brand_name = label("", "brandName")
@@ -162,6 +258,7 @@ class MainWindow(QMainWindow):
             layout.addWidget(item)
         layout.addSpacing(12)
         self.next_class = NextClassCard()
+        self.next_class.course_activated.connect(self.reveal_course)
         layout.addWidget(self.next_class)
         layout.addStretch(1)
         self.mini = MiniCalendar()
@@ -194,6 +291,12 @@ class MainWindow(QMainWindow):
         self.term_combo.activated.connect(self.switch_semester)
         top.addWidget(self.term_combo)
         top.addStretch()
+        self.theme_combo = QComboBox()
+        self.theme_combo.setObjectName("themeCombo")
+        for mode in THEME_MODES:
+            self.theme_combo.addItem("", mode)
+        self.theme_combo.activated.connect(lambda index: self.set_theme_mode(self.theme_combo.itemData(index)))
+        top.addWidget(self.theme_combo)
         self.language_button = button("中 / EN", role="outline")
         self.language_button.clicked.connect(self.toggle_language)
         top.addWidget(self.language_button)
@@ -226,9 +329,9 @@ class MainWindow(QMainWindow):
         self.body_layout.addWidget(self.heading)
 
     def build_week(self):
-        frame = QFrame()
-        frame.setObjectName("weekCard")
-        layout = QVBoxLayout(frame)
+        self.week_card = QFrame()
+        self.week_card.setObjectName("weekCard")
+        layout = QVBoxLayout(self.week_card)
         layout.setContentsMargins(1, 1, 1, 1)
         layout.setSpacing(0)
         self.week_tools = QWidget()
@@ -245,30 +348,52 @@ class MainWindow(QMainWindow):
         bar.addWidget(self.week_combo)
         bar.addWidget(self.next_week)
         self.back_today = button(role="soft")
+        self.back_today.setObjectName("backToday")
         self.back_today.clicked.connect(self.go_today)
         bar.addSpacing(5)
         bar.addWidget(self.back_today)
         bar.addStretch()
+        self.outside_week_button = button(role="quiet")
+        self.outside_week_button.setCheckable(True)
+        self.outside_week_button.clicked.connect(self.toggle_outside_week)
+        bar.addWidget(self.outside_week_button)
+        self.weekend_button = button(role="quiet")
+        self.weekend_button.setCheckable(True)
+        self.weekend_button.clicked.connect(self.toggle_weekends)
+        bar.addWidget(self.weekend_button)
         self.lunch_button = button(symbol="rest", role="quiet")
         self.lunch_button.clicked.connect(self.toggle_lunch)
         bar.addWidget(self.lunch_button)
         layout.addWidget(self.week_tools)
         opacity = self.window_settings.value("widget/opacity", 94, type=int)
-        self.compact = WidgetControls(opacity if 20 <= opacity <= 100 else 94)
+        self.compact = WidgetControls(min(100, opacity), self.week_card)
         self.compact.opacityChanged.connect(self.set_widget_opacity)
         self.compact.pinRequested.connect(self.set_widget_pinned)
         self.compact.desktopRequested.connect(self.switch_layer)
         self.compact.returnRequested.connect(self.toggle_widget)
         self.compact.closeRequested.connect(self.close)
+        self.compact.weekRequested.connect(lambda delta: self.set_week(self.week + delta))
+        self.compact.todayRequested.connect(self.go_today)
+        self.compact.autoHideRequested.connect(self.set_widget_auto_hide)
+        self.compact.backgroundOnlyRequested.connect(self.set_widget_background_only)
+        self.compact.outsideWeekRequested.connect(self.toggle_outside_week)
+        self.compact.set_background_only(self.widget_background_only)
         self.compact.installEventFilter(self)
         self.compact.grip.installEventFilter(self)
-        layout.addWidget(self.compact)
-        self.compact.hide()
+        self.compact_dock = WidgetControlDock(self.compact, self.week_card)
+        self.compact_dock.set_auto_hide(self.widget_auto_hide)
+        layout.addWidget(self.compact_dock)
+        self.compact_dock.hide()
         self.table = Timetable()
         self.table.courseClicked.connect(self.edit_course)
         self.table.cellClicked.connect(self.add_at)
+        self.table.cellRangeSelected.connect(self.add_at)
+        self.table.courseContextRequested.connect(self.course_context_menu)
+        self.table.cellContextRequested.connect(self.cell_context_menu)
+        self.table.lunchExpandRequested.connect(self.toggle_lunch)
+        self.table.courseMoveRequested.connect(self.move_course)
         layout.addWidget(self.table, 1)
-        return frame
+        return self.week_card
 
     def build_list(self):
         frame = QFrame()
@@ -276,13 +401,26 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(frame)
         layout.setContentsMargins(14, 14, 14, 12)
         layout.setSpacing(12)
+        filters = QWidget()
+        filter_row = row(filters)
         self.search = QLineEdit()
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self.refresh_list)
-        layout.addWidget(self.search)
-        self.records = QTableWidget(0, len(LIST_HEADERS))
+        filter_row.addWidget(self.search, 1)
+        self.type_filter = QComboBox()
+        self.day_filter = QComboBox()
+        for combo, values in ((self.type_filter, KINDS), (self.day_filter, range(1, 8))):
+            combo.addItem("", None)
+            for value in values:
+                combo.addItem("", value)
+            combo.currentIndexChanged.connect(self.refresh_list)
+            filter_row.addWidget(combo)
+        layout.addWidget(filters)
+        self.records = _RecordsTable()
+        self.records.setObjectName("records")
         self.records.setIconSize(QSize(12, 12))
         self.records.verticalHeader().hide()
+        self.records.verticalHeader().setDefaultSectionSize(34)
         header = self.records.horizontalHeader()
         header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
@@ -291,8 +429,13 @@ class MainWindow(QMainWindow):
         self.records.setShowGrid(False)
         self.records.setFrameShape(QFrame.Shape.NoFrame)
         self.records.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.records.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.records.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.records.itemActivated.connect(self.open_record)
+        self.records.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.records.customContextMenuRequested.connect(self.record_context_menu)
+        self.records.setSortingEnabled(True)
+        self.records.sortItems(1, Qt.SortOrder.AscendingOrder)
         layout.addWidget(self.records)
         self.list_info = label("", "muted")
         layout.addWidget(self.list_info)
@@ -300,6 +443,13 @@ class MainWindow(QMainWindow):
 
     def open_record(self, item):
         self.edit_course(item.data(Qt.ItemDataRole.UserRole))
+
+    def record_context_menu(self, position):
+        item = self.records.itemAt(position)
+        if item:
+            self.records.setCurrentItem(item)
+            self.course_context_menu(item.data(Qt.ItemDataRole.UserRole),
+                                     self.records.viewport().mapToGlobal(position), with_colors=False)
 
     def card_page(self):
         scroll = QScrollArea()
@@ -339,6 +489,9 @@ class MainWindow(QMainWindow):
                                             dynamic_detail=True)
         self.period_details = self.action_row(layout, "daily_periods", self.edit_periods, dynamic_detail=True)
         self.action_row(layout, "new_term", lambda: self.term_dialog(True))
+        self.action_row(layout, "remove_term", self.remove_term)
+        self.remove_term_button = self.action_rows[-1][3]
+        self.remove_term_button.setObjectName("removeTerm")
         layout.addStretch()
         return page
 
@@ -358,6 +511,43 @@ class MainWindow(QMainWindow):
             tint_button(item)
         self.update_subtitle()
 
+    def build_shortcuts(self):
+        for sequence, callback in (
+            ("Ctrl+N", self.add_course), ("Ctrl+F", self.focus_search), ("Ctrl+T", self.go_today),
+            ("Alt+Left", lambda: self.set_week(self.week - 1)), ("Alt+Right", lambda: self.set_week(self.week + 1)),
+        ):
+            QShortcut(QKeySequence(sequence), self, activated=callback)
+        self.non_input_shortcuts = [
+            QShortcut(QKeySequence(sequence), self, activated=callback)
+            for sequence, callback in (
+                ("Left", lambda: self.set_week(self.week - 1)), ("Right", lambda: self.set_week(self.week + 1)),
+                ("T", self.go_today),
+            )
+        ]
+        self.undo_shortcut = QShortcut(QKeySequence("Ctrl+Z"), self, activated=self.undo_course_change)
+        self.redo_shortcut = QShortcut(QKeySequence("Ctrl+Y"), self, activated=self.redo_course_change)
+        self.undo_shortcut.setAutoRepeat(False)
+        self.redo_shortcut.setAutoRepeat(False)
+        QApplication.instance().focusChanged.connect(self.update_shortcuts)
+        self.update_shortcuts()
+
+    def update_shortcuts(self, old=None, current=None):
+        focused = current or QApplication.focusWidget()
+        editing = isinstance(focused, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox))
+        adjusting = isinstance(focused, (QComboBox, QAbstractSlider))
+        for shortcut in self.non_input_shortcuts:
+            shortcut.setEnabled(not (editing or adjusting))
+        self.undo_shortcut.setEnabled(bool(self._undo) and not editing)
+        self.redo_shortcut.setEnabled(bool(self._redo) and not editing)
+
+    def focus_search(self):
+        if self.widget_mode:
+            self.toggle_widget()
+        if not self.widget_mode:
+            self.select_page(1)
+            self.search.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            self.search.selectAll()
+
     def retranslate(self):
         self.setWindowTitle(tr("app.title"))
         self.brand_name.setText(tr("app.name"))
@@ -370,6 +560,19 @@ class MainWindow(QMainWindow):
         self.term_combo.setAccessibleName(tr("main.select_term"))
         self.week_combo.setAccessibleName(tr("main.teaching_week"))
         self.search.setPlaceholderText(tr("main.search"))
+        self.search.setAccessibleName(tr("main.search"))
+        self.theme_combo.setAccessibleName(tr("theme.mode"))
+        self.theme_combo.setToolTip(tr("theme.mode"))
+        for index, mode in enumerate(THEME_MODES):
+            self.theme_combo.setItemText(index, tr(f"theme.{mode}"))
+        self.theme_combo.setCurrentIndex(self.theme_combo.findData(self.theme_mode))
+        for combo, key in ((self.type_filter, "main.filter.type"), (self.day_filter, "main.filter.weekday")):
+            combo.setItemText(0, tr(key))
+            combo.setAccessibleName(tr(key))
+        for index, kind in enumerate(KINDS, 1):
+            self.type_filter.setItemText(index, tr(f"item.kind.{kind}"))
+        for index in range(1, 8):
+            self.day_filter.setItemText(index, tr(f"weekday.full.{index}"))
         self.records.setHorizontalHeaderLabels([tr(f"main.list.header.{key}") for key in LIST_HEADERS])
         for item, key in zip(self.nav_buttons, PAGES):
             text = tr(key)
@@ -378,10 +581,12 @@ class MainWindow(QMainWindow):
         for item, key in (
             (self.widget_button, "main.widget_mode"),
             (self.add_button, "main.new_course"),
-            (self.back_today, "main.current_week"),
         ):
             item.setText(tr(key))
             item.setAccessibleName(tr(key))
+        self.back_today.setText(tr("main.current_week_short"))
+        self.back_today.setAccessibleName(tr("main.current_week"))
+        self.back_today.setToolTip(tr("main.current_week"))
         for item, key in (
             (self.language_button, "main.language_switch"),
             (self.add_button, "main.new_course_tip"),
@@ -400,6 +605,12 @@ class MainWindow(QMainWindow):
         self.mini.retranslate()
         self.table.retranslate()
         self.compact.retranslate()
+        self.compact_dock.retranslate()
+        if self._toast_message:
+            key, params, folder = self._toast_message
+            self.toast.update_message(tr(key, **params), tr("toast.open_folder") if folder else "")
+        for handle in self.resize_handles.values():
+            handle.retranslate()
         self.refresh_controls()
         self.refresh_list()
         self.select_page(self.pages.currentIndex())
@@ -437,6 +648,7 @@ class MainWindow(QMainWindow):
         for sem in self.schedule.semesters:
             self.term_combo.addItem(sem.name, sem.id)
         self.term_combo.setCurrentIndex(self.term_combo.findData(self.schedule.active_id))
+        self.term_combo.setToolTip(self.semester.name)
         self.term_combo.insertSeparator(self.term_combo.count())
         self.term_combo.addItem(tr("main.new_term_option"), None)
         self.week_combo.clear()
@@ -450,21 +662,42 @@ class MainWindow(QMainWindow):
         self.period_details.setText(tr("main.card.daily_periods.description.one" if count == 1 else
                                        "main.card.daily_periods.description", count=count,
                                        start=sem.periods[0].start, end=sem.periods[-1].end))
-        self.refresh_lunch_button()
+        self.remove_term_button.setEnabled(len(self.schedule.semesters) > 1)
+        self.remove_term_button.setToolTip(tr("main.remove_last_term") if len(self.schedule.semesters) == 1
+                                           else tr("main.card.remove_term.action"))
+        self.refresh_week_buttons()
 
-    def refresh_lunch_button(self):
-        self.lunch_button.setText(tr("main.expand_noon" if self.lunch_collapsed else "main.collapse_noon"))
-        self.lunch_button.setAccessibleName(self.lunch_button.text())
+    def refresh_week_buttons(self):
+        for item, key in (
+            (self.lunch_button, "main.expand_noon" if self.lunch_collapsed else "main.collapse_noon"),
+            (self.weekend_button, "main.show_weekends" if self.hide_empty_weekends else "main.hide_weekends"),
+        ):
+            item.setText(tr(key))
+            item.setAccessibleName(item.text())
+        self.weekend_button.setToolTip(tr("main.empty_weekends_tip"))
+        self.weekend_button.setChecked(self.hide_empty_weekends)
+        self.outside_week_button.setText(tr("main.outside_week_short"))
+        self.outside_week_button.setAccessibleName(tr("main.show_outside_week"))
+        self.outside_week_button.setToolTip(tr("main.show_outside_week_tip"))
+        self.outside_week_button.setChecked(self.show_outside_week)
+        self.compact.set_outside_week(self.show_outside_week)
+        at_current_week = self.week == self.semester.week_of(date.today())
+        if self.back_today.property("currentWeek") != at_current_week:
+            self.back_today.setProperty("currentWeek", at_current_week)
+            self.back_today.style().unpolish(self.back_today)
+            self.back_today.style().polish(self.back_today)
+        self.compact.set_week(self.week, self.semester.weeks, at_current_week)
 
     def show_week(self, selected_day=None):
         sem = self.semester
         self.week_combo.setCurrentIndex(self.week - 1)
         self.prev_week.setEnabled(self.week > 1)
         self.next_week.setEnabled(self.week < sem.weeks)
-        self.table.set_schedule(sem, self.week, self.lunch_collapsed)
+        self.table.set_schedule(sem, self.week, self.lunch_collapsed, self.hide_empty_weekends,
+                                show_outside_week=self.show_outside_week)
         self.mini.select_week(sem.week_start(self.week), sem.monday,
-                              sem.week_start(sem.weeks) + timedelta(days=6), selected_day)
-        self.refresh_lunch_button()
+                              sem.week_start(sem.weeks) + timedelta(days=6), selected_day, semester=sem)
+        self.refresh_week_buttons()
         self.lunch_button.setVisible(sem.lunch_rows > 0)
         self.update_subtitle()
 
@@ -485,7 +718,12 @@ class MainWindow(QMainWindow):
                 if self.semester.id == sem.id:
                     self.set_week(sem.week_of(today), today)
                 return
-        QMessageBox.information(self, tr("main.current_week"), tr("main.today_outside_terms"))
+        self.show_notice("main.today_outside_terms")
+
+    def reveal_course(self, course_id):
+        today = date.today()
+        self.set_week(self.semester.week_of(today), today)
+        self.table.flash_course(course_id)
 
     def roll_date(self):
         now = date.today()
@@ -499,35 +737,69 @@ class MainWindow(QMainWindow):
 
     def toggle_lunch(self):
         self.lunch_collapsed = not self.lunch_collapsed
+        self.window_settings.setValue("view/lunchCollapsed", self.lunch_collapsed)
+        self.show_week()
+
+    def toggle_weekends(self, checked):
+        self.hide_empty_weekends = checked
+        self.window_settings.setValue("view/hideEmptyWeekends", checked)
+        self.show_week()
+
+    def toggle_outside_week(self, checked):
+        self.show_outside_week = checked
+        self.window_settings.setValue("view/showOutsideWeek", checked)
         self.show_week()
 
     def refresh_list(self):
         query = self.search.text().strip().casefold()
-        items = sorted((c for c in self.semester.courses if query in
-                        " ".join((c.name, c.location, c.teacher, c.notes)).casefold()),
-                       key=lambda c: (c.weekday, c.start_period, c.name))
+        kind = self.type_filter.currentData()
+        day = self.day_filter.currentData()
+        items = [c for c in self.semester.courses
+                 if (kind is None or c.kind == kind) and (day is None or c.weekday == day)
+                 and query in " ".join((c.name, c.location, c.teacher, c.notes)).casefold()]
+        current = self.records.currentItem()
+        selected_id = current.data(Qt.ItemDataRole.UserRole) if current else None
+        selected_column = current.column() if current else 0
+        self.records.set_hover_row(-1)
+        self.records.setSortingEnabled(False)
+        self.records.clearContents()
         self.records.setRowCount(len(items))
         palette = colors()
         text_color, secondary_color = QColor(palette["text"]), QColor(palette["muted"])
+        collator = QCollator(QLocale(get_language()))
+        collator.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        collator.setNumericMode(True)
+        selected = None
         swatches = {key: icon("dot", course_colors(key)[1], 12) for key in {item.color for item in items}}
         for i, c in enumerate(items):
             time = tr("main.list.period_range", day=tr(f"weekday.{c.weekday}"),
                       start=c.start_period, end=c.end_period)
             weeks = tr("main.list.week_range", start=c.start_week, end=c.end_week,
                        parity=tr(f"main.list.parity.{c.parity}"))
-            for j, value in enumerate((c.name, time, c.location, c.teacher,
-                                       weeks, tr(f"item.kind.{c.kind}"))):
-                item = QTableWidgetItem(value or "—")
-                item.setData(Qt.ItemDataRole.UserRole, c.id)
-                item.setToolTip(value or "—")
+            type_label = tr(f"item.kind.{c.kind}")
+            values = (
+                (c.name, collator.sortKey(c.name)),
+                (time, (c.weekday, c.start_period, c.end_period)),
+                (c.location, collator.sortKey(c.location)),
+                (c.teacher, collator.sortKey(c.teacher)),
+                (weeks, (c.start_week, c.end_week, PARITIES.index(c.parity))),
+                (type_label, collator.sortKey(type_label)),
+            )
+            for j, (value, sort_key) in enumerate(values):
+                item = _RecordItem(value, c.id, sort_key)
                 item.setForeground(text_color if j == 0 else secondary_color)
                 if j == 0:
                     item.setIcon(swatches[c.color])
                 self.records.setItem(i, j, item)
+                if c.id == selected_id and j == selected_column:
+                    selected = item
+        self.records.setSortingEnabled(True)
+        if selected is not None:
+            self.records.setCurrentItem(selected)
         if items:
             status = tr("main.list.info.one" if len(items) == 1 else "main.list.info", count=len(items))
         else:
-            status = tr("main.list.no_matches" if query else "main.list.empty")
+            status = tr("main.list.no_matches" if query or kind is not None or day is not None else "main.list.empty")
         self.list_info.setText(status)
 
     def save(self, candidate):
@@ -539,14 +811,44 @@ class MainWindow(QMainWindow):
         self.schedule = candidate
         return True
 
-    def commit(self, candidate, *, reset_week=False):
+    def commit(self, candidate, *, reset_week=False, track_courses=False):
+        before = self.semester if track_courses else None
+        if before is not None and before.courses == candidate.active.courses:
+            return True
         if not self.save(candidate):
             self.refresh()
             return False
+        if before is not None:
+            self._undo.append(_CourseChange(before.id, deepcopy(before.courses), deepcopy(self.semester.courses)))
+            self._redo.clear()
+            self.update_shortcuts()
         if reset_week:
             self.week = self.current_week()
         self.refresh()
         return True
+
+    def undo_course_change(self):
+        self.apply_course_history(self._undo, self._redo, undo=True)
+
+    def redo_course_change(self):
+        self.apply_course_history(self._redo, self._undo, undo=False)
+
+    def apply_course_history(self, source, destination, *, undo):
+        if not source:
+            return
+        change = source[-1]
+        candidate = deepcopy(self.schedule)
+        semester = next(term for term in candidate.semesters if term.id == change.semester_id)
+        semester.courses = deepcopy(change.before if undo else change.after)
+        if self.commit(candidate):
+            destination.append(source.pop())
+            self.update_shortcuts()
+            self.show_notice("toast.undone" if undo else "toast.redone")
+
+    def clear_course_history(self, semester_id=None):
+        for stack in (self._undo, self._redo):
+            stack[:] = [change for change in stack if semester_id is not None and change.semester_id != semester_id]
+        self.update_shortcuts()
 
     def toggle_language(self):
         language = "en_US" if get_language() == "zh_CN" else "zh_CN"
@@ -569,19 +871,80 @@ class MainWindow(QMainWindow):
     def add_course(self):
         self.add_at(date.today().isoweekday() if self.week == self.semester.week_of(date.today()) else 1, 1)
 
-    def add_at(self, weekday, period):
-        self.run_editor(CourseDialog(self.semester, self.week, weekday=weekday, period=period, parent=self))
+    def add_at(self, weekday, period, end_period=None, *, kind="course"):
+        self.run_editor(CourseDialog(self.semester, self.week, weekday=weekday, period=period,
+                                     end_period=end_period, kind=kind, parent=self))
 
     def edit_course(self, course_id):
         course = next((c for c in self.semester.courses if c.id == course_id), None)
         if course:
             self.run_editor(CourseDialog(self.semester, self.week, course=course, parent=self), course_id)
 
+    def cell_context_menu(self, weekday, period, position):
+        menu = QMenu(self)
+        for kind in KINDS:
+            menu.addAction(tr(f"course.title.new.{kind}"),
+                           lambda checked=False, value=kind: self.add_at(weekday, period, kind=value))
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(position)
+
+    def course_context_menu(self, course_id, position, *, with_colors=True):
+        course = next((c for c in self.semester.courses if c.id == course_id), None)
+        if course is None:
+            return
+        menu = QMenu(self)
+        menu.addAction(tr("main.context.edit"), lambda: self.edit_course(course_id))
+        menu.addAction(tr("main.context.copy"), lambda: self.copy_course(course))
+        if with_colors:
+            palette = menu.addMenu(tr("main.context.color"))
+            for key in COLORS:
+                action = palette.addAction(icon("dot", course_colors(key)[1], 12), tr(f"item.color.{key}"),
+                                           lambda checked=False, value=key: self.recolor_course(course_id, value))
+                action.setCheckable(True)
+                action.setChecked(course.color == key)
+        menu.addSeparator()
+        menu.addAction(tr("editor.delete"), lambda: self.remove_course(course))
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(position)
+
+    def copy_course(self, template):
+        self.run_editor(CourseDialog(self.semester, self.week, template=template, parent=self))
+
+    def move_course(self, course_id, weekday, first_period, last_period):
+        candidate = deepcopy(self.schedule)
+        course = next((c for c in candidate.active.courses if c.id == course_id), None)
+        if course is None or (course.weekday, course.start_period, course.end_period) == (
+            weekday, first_period, last_period
+        ):
+            return
+        course.weekday, course.start_period, course.end_period = weekday, first_period, last_period
+        if self.commit(candidate, track_courses=True):
+            self.show_notice("toast.course_moved", name=course.name)
+
+    def recolor_course(self, course_id, color):
+        candidate = deepcopy(self.schedule)
+        course = next((c for c in candidate.active.courses if c.id == course_id), None)
+        if course is not None and course.color != color:
+            course.color = color
+            self.commit(candidate, track_courses=True)
+
+    def remove_course(self, course):
+        if confirm_removal(self, tr("course.delete_prompt", name=course.name), tr("course.delete_detail"),
+                           tr("editor.delete")):
+            candidate = deepcopy(self.schedule)
+            candidate.active.courses = [c for c in candidate.active.courses if c.id != course.id]
+            self.commit(candidate, track_courses=True)
+
     def run_editor(self, dialog, original=None):
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        copy = dialog.copy_course if accepted else None
+        result = dialog.result_course
+        dialog.deleteLater()
+        if copy is not None:
+            self.copy_course(copy)
+        elif accepted:
             candidate = deepcopy(self.schedule)
             items = candidate.active.courses
-            result = dialog.result_course
             if original is None:
                 if result:
                     items.append(result)
@@ -591,8 +954,7 @@ class MainWindow(QMainWindow):
                     del items[idx]
                 else:
                     items[idx] = result
-            self.commit(candidate)
-        dialog.deleteLater()
+            self.commit(candidate, track_courses=True)
 
     def term_dialog(self, create):
         dialog = SemesterDialog(None if create else self.semester, parent=self)
@@ -605,8 +967,23 @@ class MainWindow(QMainWindow):
                 candidate.active_id = sem.id
             else:
                 candidate.active.name, candidate.active.monday, candidate.active.weeks = values
-            self.commit(candidate, reset_week=True)
+            shortened = not create and candidate.active.weeks < self.semester.weeks
+            if self.commit(candidate, reset_week=True) and shortened:
+                self.clear_course_history(candidate.active_id)
         dialog.deleteLater()
+
+    def remove_term(self):
+        if len(self.schedule.semesters) <= 1:
+            return
+        if confirm_removal(self, tr("main.remove_term_prompt", name=self.semester.name),
+                           tr("main.remove_term_detail"), tr("main.card.remove_term.action")):
+            candidate = deepcopy(self.schedule)
+            removed_id = candidate.active_id
+            index = next(i for i, semester in enumerate(candidate.semesters) if semester.id == removed_id)
+            del candidate.semesters[index]
+            candidate.active_id = candidate.semesters[min(index, len(candidate.semesters) - 1)].id
+            if self.commit(candidate, reset_week=True):
+                self.clear_course_history(removed_id)
 
     def edit_periods(self):
         dialog = PeriodsDialog(self.semester, parent=self)
@@ -614,10 +991,14 @@ class MainWindow(QMainWindow):
             candidate = deepcopy(self.schedule)
             sem = candidate.active
             sem.periods, sem.lunch_after = dialog.periods_value, dialog.lunch_after_value
+            rows_changed = (len(sem.periods) < len(self.semester.periods) or
+                            any(old != new for old, new in dialog.period_map.items()) or
+                            len(dialog.period_map) != len(self.semester.periods))
             for c in sem.courses:
                 c.start_period = dialog.period_map[c.start_period]
                 c.end_period = dialog.period_map[c.end_period]
-            self.commit(candidate)
+            if self.commit(candidate) and rows_changed:
+                self.clear_course_history(sem.id)
         dialog.deleteLater()
 
     def file_action(self, op):
@@ -641,18 +1022,19 @@ class MainWindow(QMainWindow):
                 candidate.settings.language = self.schedule.settings.language
                 if answer != QMessageBox.StandardButton.Yes or not self.commit(candidate, reset_week=True):
                     return
-                message = tr("main.restore_complete")
+                self.clear_course_history()
+                self.show_notice("main.restore_complete")
             elif op == "import":
                 added = import_csv(target, self.semester)
                 candidate = deepcopy(self.schedule)
                 candidate.active.courses.extend(added)
-                if added and not self.commit(candidate):
+                if added and not self.commit(candidate, track_courses=True):
                     return
                 count = len(added)
                 if count:
-                    message = tr("main.import_added.one" if count == 1 else "main.import_added", count=count)
+                    self.show_notice("main.import_added.one" if count == 1 else "main.import_added", count=count)
                 else:
-                    message = tr("main.import_empty")
+                    self.show_notice("main.import_empty")
             else:
                 if op == "backup":
                     export_backup(self.schedule, target)
@@ -660,31 +1042,37 @@ class MainWindow(QMainWindow):
                     write_csv_template(target)
                 else:
                     export_csv(self.semester, target)
-                message = tr("main.file.saved", path=target)
-            QMessageBox.information(self, tr("main.data_management"), message)
+                self.show_notice("main.file.saved", path=target, folder=Path(target).resolve().parent)
         except (ValueError, OSError) as error:
             QMessageBox.warning(self, tr("main.file.failed"), str(error))
 
+    def show_notice(self, key, *, folder=None, **params):
+        self._toast_message = (key, params, folder)
+        if folder is None:
+            self.toast.show_message(tr(key, **params))
+        else:
+            self.toast.show_message(tr(key, **params), tr("toast.open_folder"),
+                                    lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))))
+
+    def set_theme_mode(self, mode):
+        if mode in THEME_MODES and mode != self.theme_mode:
+            self.theme_mode = mode
+            self.theme_combo.setCurrentIndex(self.theme_combo.findData(mode))
+            self.window_settings.setValue(THEME_KEY, mode)
+            self.apply_theme()
+
+    def system_theme_changed(self, scheme):
+        if self.theme_mode == "system":
+            self.apply_theme()
+
     def apply_theme(self):
+        apply_application_theme(QApplication.instance(), self.theme_mode)
         c = colors()
         self.setStyleSheet(f"""
             QWidget#base, QWidget#cardPage {{ background: {c['bg']}; }}
             QFrame#sidebar {{ background: {c['sidebar']}; border-right: 1px solid {c['sidebar_line']}; }}
             QFrame#appbar {{ background: {c['surface']}; }}
             QFrame#appbar, QWidget#weekTools {{ border-bottom: 1px solid {c['line']}; }}
-            QFrame#widgetControls {{ background: transparent; border: none; }}
-            QLabel#opacityLabel {{ color: {c['muted']}; font-size: 11px; }}
-            QPushButton[role="compact"] {{ background: transparent; border: 1px solid transparent;
-                padding: 2px 6px; font-size: 12px; border-radius: 5px; }}
-            QPushButton[role="compact"]:hover {{ background: {c['hover']}; }}
-            QPushButton[role="compact"]:checked {{ color: {c['accent']}; background: {c['accent_soft']}; }}
-            QPushButton[role="compact"]:focus {{ border-color: {c['accent']}; }}
-            QPushButton[role="compact"]::menu-indicator {{ width: 0; height: 0; }}
-            QFrame#widgetControls QSlider::groove:horizontal {{ height: 3px; background: {c['divider']};
-                border-radius: 1px; }}
-            QFrame#widgetControls QSlider::sub-page:horizontal {{ background: {c['accent']}; border-radius: 1px; }}
-            QFrame#widgetControls QSlider::handle:horizontal {{ width: 10px; margin: -4px 0;
-                background: {c['surface']}; border: 1px solid {c['accent']}; border-radius: 5px; }}
             QFrame#saveStatus, QFrame#miniCalendar {{ border-top: 1px solid {c['sidebar_line']}; }}
             QFrame#saveDot {{ background: {c['accent']}; border-radius: 3px; }}
             QLabel#brandName {{ font-size: 21px; font-weight: 700; }}
@@ -699,17 +1087,18 @@ class MainWindow(QMainWindow):
             QFrame#weekCard, QFrame#contentCard {{ background: {c['surface']};
                 border: 1px solid {c['divider']}; border-radius: 12px; }}
             QScrollArea#cardScroll {{ background: transparent; border: none; }}
-            QComboBox#termCombo {{ font-size: 14px; font-weight: 600; padding: 4px 7px;
+            QComboBox#termCombo {{ font-size: 14px; font-weight: 600; padding: 4px 27px 4px 7px;
                 border: 1px solid transparent; background: transparent; }}
             QComboBox#weekCombo {{ font-size: 15px; font-weight: 600;
-                padding: 3px 4px; background: transparent; border: 1px solid transparent; }}
+                padding: 3px 27px 3px 4px; background: transparent; border: 1px solid transparent; }}
             QComboBox#termCombo:hover, QComboBox#weekCombo:hover {{ background: {c['hover']}; }}
+            QComboBox#themeCombo {{ font-size: 12px; padding-top: 5px; padding-bottom: 5px; }}
             QPushButton[role="nav"] {{ text-align: left; padding: 8px 10px;
                 font-size: 14px; border: none; background: transparent; border-radius: 7px; }}
             QPushButton[role="nav"]:hover {{ background: {c['hover']}; }}
             QPushButton[role="nav"]:checked {{ background: {c['accent_soft']}; color: {c['accent']};
                 font-weight: 600; }}
-            QPushButton[role="primary"] {{ background: {c['accent']}; color: white; border: none;
+            QPushButton[role="primary"] {{ background: {c['accent']}; color: {c['on_accent']}; border: none;
                 font-size: 13px; font-weight: 600; border-radius: 8px; padding: 9px 15px; }}
             QPushButton[role="primary"]:hover, QPushButton[role="primary"]:pressed {{
                 background: {c['accent_hover']}; }}
@@ -720,31 +1109,52 @@ class MainWindow(QMainWindow):
             QPushButton[role="quiet"] {{ padding: 4px 8px; font-size: 12px; }}
             QPushButton[role="soft"] {{ background: {c['accent_soft']}; color: {c['accent']};
                 padding: 4px 9px; font-size: 12px; border: none; }}
+            QPushButton[role="quiet"]:checked {{
+                background: {c['accent_soft']}; color: {c['accent']}; }}
+            QPushButton#backToday[currentWeek="true"] {{
+                background: transparent; color: {c['muted']}; }}
+            QPushButton#backToday:hover {{ background: {c['hover']}; }}
+            QPushButton#removeTerm:enabled {{ color: {c['danger']}; }}
             QPushButton[role="square"] {{ padding: 3px; min-width: 21px; min-height: 21px; }}
             QPushButton[role="tiny"] {{ padding: 2px; min-width: 15px; min-height: 15px; }}
             QPushButton[role="outline"]:hover, QPushButton[role="quiet"]:hover,
-            QPushButton[role="tiny"]:hover, QPushButton#miniDay:hover {{ background: {c['hover']}; }}
-            QPushButton#miniDay {{ border: 1px solid transparent; background: transparent; border-radius: 11px;
-                color: {c['text']}; font-size: 12px; padding: 0; }}
-            QPushButton#miniDay[state="week"] {{ background: {c['accent_soft']}; color: {c['accent']}; }}
-            QPushButton#miniDay[state="other"], QPushButton#miniDay:disabled {{ color: {c['hint']}; }}
-            QPushButton#miniDay[state="today"] {{ border-color: {c['accent']}; color: {c['accent']};
-                font-weight: 600; }}
-            QPushButton#miniDay[state="selected"] {{ background: {c['accent']}; color: white;
-                border-color: {c['accent']}; font-weight: 600; }}
-            QPushButton#miniDay:focus {{ border-color: {c['accent']}; }}
+            QPushButton[role="tiny"]:hover {{ background: {c['hover']}; }}
             QTableWidget::item {{ border-bottom: 1px solid {c['line']}; padding: 5px; }}
-            QWidget#base[glass="true"] {{ background: rgba(255,255,255,231); border: 1px solid {c['divider']};
-                border-radius: 12px; }}
-            QWidget#base[glass="true"] QFrame#appbar {{ background: transparent; }}
+            QTableWidget#records::item:hover:!selected {{ background: {c['hover']}; }}
+            QMainWindow#courseDeckWindow[widgetMode="true"],
+            QWidget#base[glass="true"] {{ background: transparent; border: none; }}
+            QWidget#base[glass="true"] QFrame#weekCard {{ border: none; background: transparent; }}
         """)
+        self.logo.setPixmap(brand_icon().pixmap(39, 39))
+        self.setWindowIcon(brand_icon())
         self.term_icon.setPixmap(icon("term", c["muted"]).pixmap(19, 19))
+        shadow = QColor(c["accent"])
+        shadow.setAlpha(35)
+        self.add_button.graphicsEffect().setColor(shadow)
         for item in self.findChildren(QPushButton):
             tint_button(item)
-        self.table.refresh_clock()
+        self.next_class.apply_theme()
+        self.compact.apply_theme()
+        self.compact_dock.apply_theme()
+        self.mini.apply_theme()
+        self.toast.apply_theme()
+        for handle in self.resize_handles.values():
+            handle.apply_theme()
+        for editor in self.findChildren(_EditorDialog):
+            editor.apply_theme()
+        self.table.apply_theme()
         self.refresh_list()
-        if self.widget_mode:
-            set_frost(int(self.winId()), True, dark=False)
+        self.base.update()
+        if self.isVisible():
+            self.apply_native_theme()
+
+    def apply_native_theme(self):
+        if QApplication.platformName() == "windows":
+            hwnd = int(self.winId())
+            if self.widget_mode:
+                set_frost(hwnd, True, dark=is_dark())
+            else:
+                set_titlebar_theme(hwnd, dark=is_dark())
 
     def eventFilter(self, watched, event):
         if self.widget_mode and watched in (self.compact, self.compact.grip):
@@ -759,16 +1169,139 @@ class MainWindow(QMainWindow):
                 self._drag = position
                 if self.layer.attached:
                     ratio = self.devicePixelRatioF()
-                    self.layer.move_by(round(delta.x() * ratio), round(delta.y() * ratio))
+                    try:
+                        self.layer.move_by(round(delta.x() * ratio), round(delta.y() * ratio))
+                    except OSError as error:
+                        self._drag = None
+                        QMessageBox.warning(self, tr("main.desktop_layer"), str(error))
                 else:
                     self.move(self.pos() + delta)
+                self.geometry_timer.start()
                 return True
             if event.type() == QEvent.Type.MouseButtonRelease:
                 self._drag = None
         return super().eventFilter(watched, event)
 
+    def build_resize_handles(self):
+        cursors = (
+            (LEFT, Qt.CursorShape.SizeHorCursor), (RIGHT, Qt.CursorShape.SizeHorCursor),
+            (TOP, Qt.CursorShape.SizeVerCursor), (BOTTOM, Qt.CursorShape.SizeVerCursor),
+            (LEFT | TOP, Qt.CursorShape.SizeFDiagCursor), (RIGHT | BOTTOM, Qt.CursorShape.SizeFDiagCursor),
+            (RIGHT | TOP, Qt.CursorShape.SizeBDiagCursor), (LEFT | BOTTOM, Qt.CursorShape.SizeBDiagCursor),
+        )
+        handles = {}
+        for edges, cursor in cursors:
+            handle = WidgetResizeHandle(edges, cursor, self.base)
+            handle.pressed.connect(self.start_widget_resize)
+            handle.dragged.connect(self.resize_widget)
+            handle.released.connect(self.finish_widget_resize)
+            handles[edges] = handle
+        return handles
+
+    def update_resize_handles(self):
+        width, height = self.base.width(), self.base.height()
+        edge, corner, grip = 6, 13, 20
+        regions = {
+            LEFT: (0, corner, edge, height - 2 * corner),
+            RIGHT: (width - edge, corner, edge, height - corner - grip),
+            TOP: (corner, 0, width - 2 * corner, edge),
+            BOTTOM: (corner, height - edge, width - corner - grip, edge),
+            LEFT | TOP: (0, 0, corner, corner),
+            RIGHT | TOP: (width - corner, 0, corner, corner),
+            LEFT | BOTTOM: (0, height - corner, corner, corner),
+            RIGHT | BOTTOM: (width - grip, height - grip, grip, grip),
+        }
+        embedded = self.widget_mode and self.layer.attached
+        for edges, handle in self.resize_handles.items():
+            visible = self.widget_mode and (not embedded or handle.corner)
+            if visible:
+                handle.setGeometry(*regions[edges])
+                handle.raise_()
+            handle.setVisible(visible)
+
+    def start_widget_resize(self, edges, position):
+        if self.widget_mode:
+            self._resize = (edges, position, self.widget_screen_geometry())
+
+    def resize_widget(self, position):
+        if self._resize is None:
+            return
+        edges, origin, original = self._resize
+        delta = position - origin
+        target = QRect(original)
+        minimum = self.minimumSize()
+        if edges & LEFT:
+            target.setLeft(min(original.left() + delta.x(), original.right() - minimum.width() + 1))
+        if edges & RIGHT:
+            target.setWidth(max(minimum.width(), original.width() + delta.x()))
+        if edges & TOP:
+            target.setTop(min(original.top() + delta.y(), original.bottom() - minimum.height() + 1))
+        if edges & BOTTOM:
+            target.setHeight(max(minimum.height(), original.height() + delta.y()))
+        if self.layer.attached:
+            ratio = self.devicePixelRatioF()
+            try:
+                self.layer.resize_by(round((target.width() - self.width()) * ratio),
+                                     round((target.height() - self.height()) * ratio))
+            except OSError as error:
+                self.finish_widget_resize()
+                QMessageBox.warning(self, tr("main.desktop_layer"), str(error))
+        else:
+            self.setGeometry(target)
+        self.geometry_timer.start()
+
+    def finish_widget_resize(self):
+        self._resize = None
+
+    def widget_screen_geometry(self):
+        return QRect(self.mapToGlobal(QPoint()), self.size())
+
+    def restore_widget_geometry(self):
+        geometry = QRect(self._widget_geometry)
+        screen = QGuiApplication.screenAt(geometry.center()) if geometry.isValid() else None
+        available = (screen or self.screen()).availableGeometry()
+        if not geometry.isValid():
+            size = self.size().boundedTo(QSize(1020, 705))
+            geometry = QRect(self.pos(), size)
+        size = geometry.size().boundedTo(available.size()).expandedTo(WIDGET_MINIMUM)
+        x = max(available.left(), min(geometry.x(), available.right() - size.width() + 1))
+        y = max(available.top(), min(geometry.y(), available.bottom() - size.height() + 1))
+        self.setGeometry(QRect(QPoint(x, y), size))
+
+    def schedule_geometry_save(self):
+        if not self._changing_mode and self.isVisible() and hasattr(self, "geometry_timer"):
+            self.geometry_timer.start()
+
+    def save_window_geometry(self):
+        if self._changing_mode or self.isMinimized():
+            return
+        self.geometry_timer.stop()
+        if self.widget_mode:
+            self._widget_geometry = self.widget_screen_geometry()
+            self.window_settings.setValue("widget/geometry", self._widget_geometry)
+        else:
+            self.window_settings.setValue("main/geometry", self.saveGeometry())
+            self.window_settings.setValue("main/state", self.saveState())
+        self.window_settings.sync()
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        self.schedule_geometry_save()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "resize_handles") and self.widget_mode:
+            self.update_resize_handles()
+        self.schedule_geometry_save()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            self.schedule_geometry_save()
+
     def toggle_widget(self):
         entering = not self.widget_mode
+        self.save_window_geometry()
         if entering:
             self._normal_geometry = self.saveGeometry()
             self._normal_flags = self.windowFlags()
@@ -780,43 +1313,66 @@ class MainWindow(QMainWindow):
             except OSError as error:
                 QMessageBox.warning(self, tr("main.desktop_widget"), str(error))
                 return
-            self._widget_geometry = self.saveGeometry()
-            set_frost(int(self.winId()), False, dark=False)
+            if QApplication.platformName() == "windows":
+                set_frost(int(self.winId()), False, dark=is_dark())
+        self._changing_mode = True
         self.widget_mode = entering
         self.hide()
+        self._drag = None
+        self._resize = None
         flags = Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
         if self._prefer_pinned:
             flags |= Qt.WindowType.WindowStaysOnTopHint
         self.setWindowFlags(flags if entering else self._normal_flags)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, entering)
+        self.setProperty("widgetMode", entering)
         self.base.setProperty("glass", entering)
         self.sidebar_scroll.setVisible(not entering)
         self.appbar.setVisible(not entering)
         self.heading.setVisible(not entering)
         self.week_tools.setVisible(not entering)
-        self.compact.setVisible(entering)
+        self.compact_dock.setVisible(entering)
         self.compact.set_layer(self._prefer_pinned, False)
         margins = (3, 3, 3, 3) if entering else (24, 18, 24, 18)
         self.body_layout.setContentsMargins(*margins)
+        margin = 0 if entering else 1
+        self.week_card.layout().setContentsMargins(margin, margin, margin, margin)
+        self.setWindowState(Qt.WindowState.WindowNoState)
         if entering:
-            self.setMinimumSize(650, 345)
-            self.showNormal()
-            if self._widget_geometry is not None:
-                self.restoreGeometry(self._widget_geometry)
-            else:
-                self.resize(min(1020, self.width()), min(705, self.height()))
+            self.setMinimumSize(WIDGET_MINIMUM)
+            self.restore_widget_geometry()
         else:
-            self.setMinimumSize(840, 565)
+            self.setMinimumSize(NORMAL_MINIMUM)
             self.select_page(self._normal_page)
             self.restoreGeometry(self._normal_geometry)
-        self.show()
         self.apply_theme()
-        self.setWindowOpacity(self.compact.slider.value() / 100 if entering else 1.0)
+        self.table.set_background_opacity(0 if entering else 100)
+        self.apply_widget_opacity()
+        self.show()
+        self.update_resize_handles()
+        self._changing_mode = False
+        self.save_window_geometry()
 
     def set_widget_opacity(self, percent):
-        if self.widget_mode:
-            self.setWindowOpacity(percent / 100)
-            self.window_settings.setValue("widget/opacity", percent)
+        self.window_settings.setValue("widget/opacity", percent)
+        self.apply_widget_opacity()
+
+    def apply_widget_opacity(self):
+        percent = self.compact.slider.value() if self.widget_mode else 100
+        self.base.opacity = percent if self.widget_background_only else 100
+        self.setWindowOpacity(1.0 if self.widget_background_only else percent / 100)
+        self.base.update()
+
+    def set_widget_background_only(self, enabled):
+        self.widget_background_only = enabled
+        self.window_settings.setValue("widget/backgroundOnly", enabled)
+        self.compact.set_background_only(enabled)
+        self.apply_widget_opacity()
+
+    def set_widget_auto_hide(self, enabled):
+        self.widget_auto_hide = enabled
+        self.window_settings.setValue("widget/autoHide", enabled)
+        self.compact_dock.set_auto_hide(enabled)
 
     def set_widget_pinned(self, pinned):
         if self._apply_widget_layer(pinned=pinned, embedded=False):
@@ -829,10 +1385,11 @@ class MainWindow(QMainWindow):
     def _apply_widget_layer(self, *, pinned, embedded):
         if not self.widget_mode:
             return False
+        geometry = self.widget_screen_geometry()
+        self._changing_mode = True
         try:
             if self.layer.attached:
                 self.layer.detach()
-            geometry = self.geometry()
             self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, pinned and not embedded)
             self.show()
             self.setGeometry(geometry)
@@ -842,20 +1399,23 @@ class MainWindow(QMainWindow):
             if not self.layer.attached:
                 self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, self._prefer_pinned)
                 self.show()
+                self.setGeometry(geometry)
             QMessageBox.warning(self, tr("main.desktop_layer"), str(error))
             return False
         finally:
             embedded_now = self.layer.attached
             pinned_now = bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint) and not embedded_now
             self.compact.set_layer(pinned_now, embedded_now)
-            set_frost(int(self.winId()), True, dark=False)
-            self.setWindowOpacity(self.compact.slider.value() / 100)
+            self.apply_native_theme()
+            self.apply_widget_opacity()
+            self.update_resize_handles()
+            self._changing_mode = False
+            self.save_window_geometry()
         return True
 
     def showEvent(self, event):
         super().showEvent(event)
-        if not self.widget_mode and QApplication.platformName() == "windows":
-            set_light_titlebar(int(self.winId()))
+        self.apply_native_theme()
 
     def show_from_tray(self):
         if self.layer.attached:
@@ -868,6 +1428,7 @@ class MainWindow(QMainWindow):
         self.activateWindow()
 
     def closeEvent(self, event):
+        self.save_window_geometry()
         if self.tray_available and not self.exiting:
             event.ignore()
             self.hide()

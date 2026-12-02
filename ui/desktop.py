@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from i18n import tr
+from ui.theme import DARK, LIGHT
 
 
 _GWL_STYLE = -16
@@ -26,6 +27,10 @@ _SWP_FRAMECHANGED = 0x20
 _HWND_TOP = 0
 _HWND_TOPMOST = -1
 _HWND_NOTOPMOST = -2
+_DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+_DWMWA_CAPTION_COLOR = 35
+_DWMWA_TEXT_COLOR = 36
+_DWMWA_SYSTEMBACKDROP_TYPE = 38
 
 
 def _bind(dll, name, result, *arguments):
@@ -203,6 +208,18 @@ class DesktopLayer:
             rect.bottom += dy
             api.position(saved.hwnd, saved.host, rect, _HWND_TOP)
 
+    def resize_by(self, dw: int, dh: int) -> None:
+        """调整嵌入窗口的右下边界，保持左上角的屏幕位置不变。"""
+        saved = self._saved
+        if saved is None or not self.attached:
+            return
+        api = _user32()
+        with api.physical_coordinates():
+            rect = api.rect(saved.hwnd)
+            rect.right += dw
+            rect.bottom += dh
+            api.position(saved.hwnd, saved.host, rect, _HWND_TOP)
+
     @staticmethod
     def _restore(saved: _SavedWindow, rect: w.RECT) -> None:
         api = _user32()
@@ -252,17 +269,21 @@ def _dwm_set_attribute():
                  w.LONG, w.HWND, w.DWORD, ctypes.c_void_p, w.DWORD)
 
 
-def set_light_titlebar(hwnd: int) -> None:
-    """要求原生标题栏使用浅色；支持自定义标题颜色的系统再与应用画布对齐。"""
+def _apply_immersive_mode(attribute, hwnd: int, dark: bool) -> None:
+    mode = w.BOOL(dark)
+    attribute(hwnd, _DWMWA_USE_IMMERSIVE_DARK_MODE, ctypes.byref(mode), ctypes.sizeof(mode))
+
+
+def set_titlebar_theme(hwnd: int, dark: bool) -> None:
+    """在支持的 Windows 版本上同步沉浸式标题栏与应用主题。"""
     if os.name != "nt" or not hwnd or _user32().process_id(hwnd) != os.getpid():
         return
     try:
         attribute = _dwm_set_attribute()
-        dark_mode = w.BOOL(False)
-        attribute(hwnd, 20, ctypes.byref(dark_mode), ctypes.sizeof(dark_mode))
-        # DWMWA_CAPTION_COLOR / DWMWA_TEXT_COLOR 使用 0x00BBGGRR。
-        for key, color in ((35, 0x00FFFFFF), (36, 0x0029231F)):
-            value = w.DWORD(color)
+        _apply_immersive_mode(attribute, hwnd, dark)
+        palette = DARK if dark else LIGHT
+        for key, color in ((_DWMWA_CAPTION_COLOR, palette["bg"]), (_DWMWA_TEXT_COLOR, palette["text"])):
+            value = w.DWORD(int.from_bytes(bytes.fromhex(color[1:]), "little"))
             attribute(hwnd, key, ctypes.byref(value), ctypes.sizeof(value))
     except (OSError, AttributeError):
         return
@@ -276,10 +297,9 @@ def set_frost(hwnd: int, enabled: bool, dark: bool) -> bool:
         dwm = ctypes.WinDLL("dwmapi", use_last_error=True)
         attribute = _dwm_set_attribute()
         extend = _bind(dwm, "DwmExtendFrameIntoClientArea", w.LONG, w.HWND, ctypes.POINTER(_Margins))
-        dark_mode = w.BOOL(dark)
-        attribute(hwnd, 20, ctypes.byref(dark_mode), ctypes.sizeof(dark_mode))
+        _apply_immersive_mode(attribute, hwnd, dark)
         backdrop = ctypes.c_int(3 if enabled else 1)  # DWMSBT_TRANSIENTWINDOW / DWMSBT_NONE
-        status = attribute(hwnd, 38, ctypes.byref(backdrop), ctypes.sizeof(backdrop))
+        status = attribute(hwnd, _DWMWA_SYSTEMBACKDROP_TYPE, ctypes.byref(backdrop), ctypes.sizeof(backdrop))
         if status < 0 and enabled:
             return False
         margin = -1 if enabled else 0

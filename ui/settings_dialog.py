@@ -3,7 +3,7 @@
 from dataclasses import replace
 from datetime import date, timedelta
 
-from PySide6.QtCore import QDate, QLocale, Qt, QTime
+from PySide6.QtCore import QDate, QEvent, QLocale, QPersistentModelIndex, Qt, QTime
 from PySide6.QtWidgets import (
     QAbstractItemView, QDateEdit, QGridLayout, QHeaderView, QHBoxLayout,
     QLineEdit, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem,
@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 
 from i18n import get_language, tr
 from models import Period, make_semester, validate_semester
-from ui.course_dialog import _EditorDialog, field, spin
+from ui.course_dialog import _EditorDialog, _Field, spin
 
 
 class SemesterDialog(_EditorDialog):
@@ -31,42 +31,61 @@ class SemesterDialog(_EditorDialog):
         self.name_value = semester.name if semester else label
         self.monday_value = semester.monday if semester else start
         self.weeks_value = semester.weeks if semester else 20
-        self.hint.setText(tr("settings.term.hint"))
         self.name_edit = QLineEdit(self.name_value)
-        self.body.addWidget(field(tr("settings.term.name"), self.name_edit))
-        locale = QLocale(get_language())
+        self.body.addWidget(_Field("settings.term.name", self.name_edit))
         self.monday_edit = QDateEdit()
-        self.monday_edit.setLocale(locale)
         self.monday_edit.setDateRange(QDate(1, 1, 1), QDate(9999, 12, 31))
+        self.monday_edit.setKeyboardTracking(False)
         self.monday_edit.setCalendarPopup(True)
-        self.monday_edit.setDisplayFormat(tr("settings.term.date_format"))
         calendar = self.monday_edit.calendarWidget()
-        calendar.setLocale(locale)
         calendar.setFirstDayOfWeek(Qt.DayOfWeek.Monday)
         self.monday_edit.setDate(QDate(self.monday_value.year, self.monday_value.month, self.monday_value.day))
-        self.weeks_edit = spin(1, 53, self.weeks_value, tr("course.week_suffix"))
+        self.monday_edit.dateChanged.connect(self._date_hint)
+        calendar.clicked.connect(self._align_monday)
+        calendar.activated.connect(self._align_monday)
+        self.weeks_edit = spin(1, 53, self.weeks_value)
         dates = QGridLayout()
         dates.setHorizontalSpacing(12)
-        dates.addWidget(field(tr("settings.term.monday"), self.monday_edit), 0, 0)
-        dates.addWidget(field(tr("settings.term.weeks"), self.weeks_edit), 0, 1)
+        dates.addWidget(_Field("settings.term.monday", self.monday_edit), 0, 0)
+        dates.addWidget(_Field("settings.term.weeks", self.weeks_edit), 0, 1)
         dates.setColumnStretch(0, 3)
         dates.setColumnStretch(1, 2)
         self.body.addLayout(dates)
         self.body.addStretch()
         self.save.clicked.connect(self._commit)
+        self.retranslate()
         self.fit(460, 310)
         self.name_edit.setFocus()
 
+    def retranslate(self):
+        super().retranslate()
+        title = tr("settings.term.edit" if self.semester else "settings.term.new")
+        self.setWindowTitle(title)
+        self.heading.setText(title)
+        locale = QLocale(get_language())
+        self.monday_edit.setLocale(locale)
+        self.monday_edit.calendarWidget().setLocale(locale)
+        self.monday_edit.calendarWidget().setFirstDayOfWeek(Qt.DayOfWeek.Monday)
+        self.monday_edit.setDisplayFormat(tr("settings.term.date_format"))
+        self.weeks_edit.setSuffix(tr("course.week_suffix"))
+        self._date_hint(self.monday_edit.date())
+
+    def _date_hint(self, day):
+        monday = day.addDays(1 - day.dayOfWeek())
+        self.hint.setText(tr("settings.term.monday_align", date=monday.toPython())
+                          if monday != day else tr("settings.term.hint"))
+
+    def _align_monday(self, day):
+        monday = day.addDays(1 - day.dayOfWeek())
+        self.monday_edit.setDate(monday)
+        return monday
+
     def _commit(self):
         name = self.name_edit.text().strip()
-        start = self.monday_edit.date().toPython()
+        start = self._align_monday(self.monday_edit.date()).toPython()
         weeks = self.weeks_edit.value()
         if not name:
             self.invalid(tr("settings.term.name_required"), self.name_edit)
-            return
-        if start.weekday() != 0:
-            monday = start - timedelta(days=start.weekday())
-            self.invalid(tr("settings.term.monday_required", date=monday), self.monday_edit)
             return
         if self.semester is not None:
             affected = [entry for entry in self.semester.courses if entry.end_week > weeks]
@@ -92,13 +111,8 @@ class PeriodsDialog(_EditorDialog):
         self.periods_value = list(semester.periods)
         self.lunch_after_value = semester.lunch_after
         self.period_map = {n: n for n in range(1, len(semester.periods) + 1)}
-        self.hint.setText(tr("settings.periods.hint"))
         self.table = QTableWidget(0, 3)
         self.table.setObjectName("periodTable")
-        self.table.setAccessibleName(tr("settings.periods.accessible"))
-        self.table.setHorizontalHeaderLabels([
-            tr("timetable.period"), tr("settings.periods.start"), tr("settings.periods.end"),
-        ])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table.horizontalHeader().setHighlightSections(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -114,9 +128,9 @@ class PeriodsDialog(_EditorDialog):
             self._insert_row(index, QTime.fromString(period.start, "HH:mm"), QTime.fromString(period.end, "HH:mm"), index + 1)
         self.table.selectRow(self.table.rowCount() - 1)
         buttons = QHBoxLayout()
-        self.before_button = QPushButton(tr("settings.periods.insert_above"))
-        self.after_button = QPushButton(tr("settings.periods.insert_below"))
-        self.delete_button = QPushButton(tr("settings.periods.delete"))
+        self.before_button = QPushButton()
+        self.after_button = QPushButton()
+        self.delete_button = QPushButton()
         for button in (self.before_button, self.after_button, self.delete_button):
             button.setAutoDefault(False)
             buttons.addWidget(button)
@@ -125,12 +139,32 @@ class PeriodsDialog(_EditorDialog):
         self.before_button.clicked.connect(lambda: self._insert(False))
         self.after_button.clicked.connect(lambda: self._insert(True))
         self.delete_button.clicked.connect(self._remove)
-        self.lunch_edit = spin(0, len(semester.periods), semester.lunch_after, tr("settings.periods.lunch_suffix"))
-        self.lunch_edit.setPrefix(tr("settings.periods.lunch_prefix"))
-        self.lunch_edit.setSpecialValueText(tr("settings.periods.lunch_before"))
-        self.body.addWidget(field(tr("settings.periods.lunch_position"), self.lunch_edit))
+        self.lunch_edit = spin(0, len(semester.periods), semester.lunch_after)
+        self.body.addWidget(_Field("settings.periods.lunch_position", self.lunch_edit))
         self.save.clicked.connect(self._commit)
+        self.retranslate()
         self.fit(470, 640)
+
+    def retranslate(self):
+        super().retranslate()
+        title = tr("settings.periods.title")
+        self.setWindowTitle(title)
+        self.heading.setText(title)
+        self.hint.setText(tr("settings.periods.hint"))
+        self.table.setAccessibleName(tr("settings.periods.accessible"))
+        self.table.setHorizontalHeaderLabels([
+            tr("timetable.period"), tr("settings.periods.start"), tr("settings.periods.end"),
+        ])
+        self.before_button.setText(tr("settings.periods.insert_above"))
+        self.after_button.setText(tr("settings.periods.insert_below"))
+        self.delete_button.setText(tr("settings.periods.delete"))
+        self.lunch_edit.setPrefix(tr("settings.periods.lunch_prefix"))
+        self.lunch_edit.setSuffix(tr("settings.periods.lunch_suffix"))
+        self.lunch_edit.setSpecialValueText(tr("settings.periods.lunch_before"))
+        self._renumber()
+        for row in range(self.table.rowCount()):
+            self._time(row, 1).setAccessibleName(tr("settings.periods.start"))
+            self._time(row, 2).setAccessibleName(tr("settings.periods.end"))
 
     def _insert_row(self, row, start, end, old_index):
         self.table.insertRow(row)
@@ -147,6 +181,16 @@ class PeriodsDialog(_EditorDialog):
             time.setAccessibleName(tr("settings.periods.start" if col == 1 else "settings.periods.end"))
             layout.addWidget(time)
             self.table.setCellWidget(row, col, cell)
+            time.period_index = QPersistentModelIndex(self.table.model().index(row, col))
+            time.installEventFilter(self)
+            time.lineEdit().installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if event.type() in (QEvent.Type.FocusIn, QEvent.Type.MouseButtonPress):
+            time = watched.parentWidget() if isinstance(watched, QLineEdit) else watched
+            if isinstance(time, QTimeEdit) and time.period_index.isValid():
+                self.table.selectRow(time.period_index.row())
+        return super().eventFilter(watched, event)
 
     def _time(self, row, col):
         return self.table.cellWidget(row, col).findChild(QTimeEdit)

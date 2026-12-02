@@ -1,0 +1,408 @@
+import ast
+from datetime import date, datetime, time, timedelta
+from pathlib import Path
+from string import Formatter
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QTimer, Qt
+from PySide6.QtGui import QContextMenuEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QFileDialog, QMenu, QStyle, QStyleOptionComboBox
+
+from i18n import _MESSAGES, set_language, tr
+from models import Course, Schedule, make_semester
+from storage import export_csv, load_schedule
+from ui.course_dialog import CourseDialog
+from ui.main_window import LEFT, RIGHT, TOP, BOTTOM, MainWindow
+from ui.theme import apply_light_theme, is_dark
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class MainWindowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        apply_light_theme(cls.app)
+
+    def setUp(self):
+        set_language("zh_CN")
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "schedule.json"
+        today = date.today()
+        monday = today - timedelta(days=today.weekday(), weeks=1)
+        term = make_semester("Test Term", monday, 18)
+        self.original = Course(name="Compiler Design", weekday=2, location="A 302", start_period=2,
+                               end_period=3, color="mint_green")
+        term.courses.append(self.original)
+        self.window = self.open_window(Schedule([term], term.id))
+
+    def open_window(self, schedule):
+        window = MainWindow(schedule, self.path)
+        window.show()
+        self.app.processEvents()
+        self.addCleanup(self.dispose_window, window)
+        return window
+
+    def dispose_window(self, window):
+        window.geometry_timer.stop()
+        window.hide()
+        window.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
+
+    def cell_point(self, day, period):
+        table = self.window.table
+        return QPoint((table._day_edges[day - 1] + table._day_edges[day]) // 2 - table.horizontalScrollBar().value(),
+                      table._row_tops[period - 1] + table._row_heights[period - 1] // 2 -
+                      table.verticalScrollBar().value())
+
+    def context_menu(self, widget, point):
+        event = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, point, widget.mapToGlobal(point))
+        QApplication.sendEvent(widget, event)
+        menu = QApplication.activePopupWidget()
+        self.assertIsInstance(menu, QMenu)
+        return menu
+
+    def drive_editor(self, action, check):
+        seen = []
+
+        def inspect():
+            dialog = QApplication.activeModalWidget()
+            try:
+                self.assertIsInstance(dialog, CourseDialog)
+                check(dialog)
+                seen.append(True)
+            except Exception as error:
+                seen.append(error)
+            finally:
+                if dialog and dialog.isVisible():
+                    dialog.reject()
+
+        QTimer.singleShot(0, inspect)
+        action()
+        self.assertTrue(seen, "The course editor did not open.")
+        if isinstance(seen[0], Exception):
+            raise seen[0]
+
+    def test_drag_range_opens_prefilled_editor(self):
+        table = self.window.table
+        viewport = table.viewport()
+        start, end = self.cell_point(1, 1), self.cell_point(1, 3)
+        QTest.mousePress(viewport, Qt.MouseButton.LeftButton, pos=start)
+        QTest.mouseMove(viewport, end)
+
+        def check(dialog):
+            self.assertEqual(dialog.day_edit.currentIndex(), 0)
+            self.assertEqual((dialog.start_edit.value(), dialog.end_edit.value()), (1, 3))
+
+        self.drive_editor(lambda: QTest.mouseRelease(viewport, Qt.MouseButton.LeftButton, pos=end), check)
+
+    def test_context_copy_preserves_fields_and_saves_a_new_id(self):
+        card = self.window.table._cards[self.original.id]
+        menu = self.context_menu(card, card.rect().center())
+        edit, copy, palette, *_ = menu.actions()
+        self.assertEqual(edit.text(), tr("main.context.edit"))
+        self.assertEqual(len(palette.menu().actions()), 8)
+
+        def check(dialog):
+            self.assertIsNone(dialog.original)
+            self.assertEqual(dialog.name_edit.text(), self.original.name)
+            self.assertEqual(dialog.location_edit.text(), self.original.location)
+            self.assertIn(self.original.name, dialog.conflicts.text())
+            dialog.day_edit.setCurrentIndex(2)
+            self.assertFalse(dialog.conflicts.isVisible())
+            dialog.save.click()
+
+        self.drive_editor(lambda: QTest.mouseClick(menu, Qt.MouseButton.LeftButton,
+                                                  pos=menu.actionGeometry(copy).center()), check)
+        original, duplicate = load_schedule(self.path).active.courses
+        self.assertEqual(original, self.original)
+        self.assertNotEqual(duplicate.id, original.id)
+        self.assertEqual((duplicate.weekday, duplicate.name, duplicate.color), (3, original.name, original.color))
+
+    def test_empty_cell_menu_preselects_note(self):
+        table = self.window.table
+        menu = self.context_menu(table.viewport(), self.cell_point(1, 1))
+        note = menu.actions()[2]
+
+        def check(dialog):
+            self.assertEqual(dialog.windowTitle(), tr("course.title.new.note"))
+            self.assertTrue(dialog.teacher_field.isHidden())
+
+        self.drive_editor(lambda: QTest.mouseClick(menu, Qt.MouseButton.LeftButton,
+                                                  pos=menu.actionGeometry(note).center()), check)
+
+    def test_live_card_reveals_today_in_the_timetable(self):
+        term = self.window.semester
+        today = date.today()
+        course = Course(name="Today", weekday=today.isoweekday())
+        term.courses.append(course)
+        self.window.refresh()
+        self.window.set_week(1)
+        self.window.next_class.refresh(datetime.combine(today, time(8, 20)))
+        self.assertEqual(self.window.next_class.title.text(), tr("item.in_class"))
+        QTest.mouseClick(self.window.next_class, Qt.MouseButton.LeftButton)
+        self.assertEqual(self.window.week, 2)
+        self.assertTrue(self.window.table._cards[course.id].flashing)
+
+    def test_modes_resize_and_restore_preferences(self):
+        window = self.window
+        window.showMaximized()
+        self.app.processEvents()
+        window.toggle_widget()
+        self.app.processEvents()
+        self.assertFalse(window.isMaximized())
+        window.setGeometry(QRect(20, 40, 630, 400))
+        self.app.processEvents()
+        drags = (
+            (RIGHT, QPoint(34, 0), QRect(20, 40, 664, 400)),
+            (BOTTOM, QPoint(0, 26), QRect(20, 40, 664, 426)),
+            (LEFT | TOP, QPoint(-12, -18), QRect(8, 22, 676, 444)),
+            (RIGHT | BOTTOM, QPoint(-2000, -2000), QRect(QPoint(8, 22), window.minimumSize())),
+        )
+        for edges, delta, expected in drags:
+            handle = window.resize_handles[edges]
+            point = handle.rect().center()
+            QTest.mousePress(handle, Qt.MouseButton.LeftButton, pos=point)
+            QTest.mouseMove(handle, point + delta)
+            QTest.mouseRelease(handle, Qt.MouseButton.LeftButton, pos=point)
+            self.app.processEvents()
+            self.assertEqual(window.widget_screen_geometry(), expected)
+        widget = window.widget_screen_geometry()
+        window.compact.next.click()
+        self.assertEqual(window.week, 3)
+        window.compact.today.click()
+        self.assertEqual(window.week, 2)
+        window.toggle_widget()
+        self.assertTrue(window.isMaximized())
+        window.lunch_button.click()
+        window.weekend_button.click()
+        window.save_window_geometry()
+        window.hide()
+        restored = self.open_window(window.schedule)
+        self.assertTrue(restored.isMaximized())
+        self.assertTrue(restored.lunch_collapsed)
+        self.assertTrue(restored.hide_empty_weekends)
+        restored.toggle_widget()
+        self.assertEqual(restored.widget_screen_geometry(), widget)
+
+    def test_language_and_schema_v1_example(self):
+        sample = load_schedule(ROOT / "data" / "schedule.example.json")
+        self.assertTrue(sample.active.periods)
+        for key, pair in _MESSAGES.items():
+            self.assertEqual(len(pair), 2, key)
+            if key not in {"course.period_suffix", "course.week_suffix",
+                           "settings.periods.lunch_prefix", "settings.periods.lunch_suffix"}:
+                self.assertTrue(all(pair), key)
+            fields = [{field for _, field, _, _ in Formatter().parse(value) if field} for value in pair]
+            self.assertEqual(*fields, key)
+        for path in (ROOT / "ui").glob("*.py"):
+            with self.subTest(file=path.name):
+                for call in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                    if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "tr"
+                            and call.args and isinstance(call.args[0], ast.Constant)):
+                        self.assertIn(call.args[0].value, _MESSAGES)
+        for language in ("en_US", "zh_CN"):
+            self.window.toggle_language()
+            self.assertEqual(load_schedule(self.path).settings.language, language)
+            self.assertEqual(self.window.weekend_button.text(), tr("main.hide_weekends"))
+            self.assertEqual(self.window.compact.week_label.text(), tr("main.week", week=2))
+            self.assertEqual(self.window.remove_term_button.text(), tr("main.card.remove_term.action"))
+
+    def test_removing_a_term_selects_its_neighbor_and_keeps_the_last(self):
+        window = self.window
+        self.assertFalse(window.remove_term_button.isEnabled())
+        old_term = window.semester
+        after = make_semester("Following term", old_term.monday, 4)
+        window.schedule.semesters.append(after)
+        window.refresh()
+        self.assertTrue(window.remove_term_button.isEnabled())
+        with patch("ui.main_window.confirm_removal", return_value=False):
+            window.remove_term_button.click()
+        self.assertEqual(window.semester.id, old_term.id)
+        with patch("ui.main_window.confirm_removal", return_value=True) as confirm:
+            window.remove_term_button.click()
+            self.assertIn(old_term.name, confirm.call_args.args[1])
+        self.assertEqual(load_schedule(self.path).active_id, after.id)
+        self.assertFalse(window.remove_term_button.isEnabled())
+
+    def test_long_combo_label_leaves_room_for_its_arrow(self):
+        self.window.semester.name = "Long semester name " * 10
+        self.window.refresh()
+        for combo in (self.window.term_combo, self.window.week_combo):
+            options = QStyleOptionComboBox()
+            combo.initStyleOption(options)
+            label = combo.style().subControlRect(QStyle.ComplexControl.CC_ComboBox, options,
+                                                QStyle.SubControl.SC_ComboBoxEditField, combo)
+            arrow = combo.style().subControlRect(QStyle.ComplexControl.CC_ComboBox, options,
+                                                QStyle.SubControl.SC_ComboBoxArrow, combo)
+            self.assertLess(label.right(), arrow.left())
+
+    def test_dragging_a_course_writes_disk_and_keyboard_undo_redo_restore_it(self):
+        window = self.window
+        window.activateWindow()
+        self.app.processEvents()
+        table = window.table
+        card = table._cards[self.original.id]
+        pointer = window.windowHandle()
+        origin = card.mapTo(window, card.rect().center())
+        drop = table.viewport().mapTo(window, self.cell_point(3, 4))
+        QTest.mousePress(pointer, Qt.MouseButton.LeftButton, pos=origin)
+        QTest.mouseMove(pointer, drop)
+        QTest.mouseRelease(pointer, Qt.MouseButton.LeftButton, pos=drop)
+        course = load_schedule(self.path).active.courses[0]
+        self.assertEqual((course.id, course.weekday, course.start_period, course.end_period),
+                         (self.original.id, 3, 4, 5))
+        self.assertEqual(window.toast.message.text(), tr("toast.course_moved", name=course.name))
+        table.setFocus()
+        QTest.keyClick(table, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(load_schedule(self.path).active.courses, [self.original])
+        QTest.keyClick(table, Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(load_schedule(self.path).active.courses, [course])
+
+    def test_course_history_covers_create_edit_delete_and_csv_import(self):
+        window = self.window
+        self.drive_editor(window.add_course, lambda dialog: (
+            dialog.name_edit.setText("Created"), dialog.save.click()
+        ))
+        created = window.semester.courses[-1]
+        self.assertEqual(created.name, "Created")
+        self.drive_editor(lambda: window.edit_course(created.id), lambda dialog: (
+            dialog.name_edit.setText("Edited"), dialog.save.click()
+        ))
+        self.assertEqual(window.semester.courses[-1].name, "Edited")
+        with patch("ui.main_window.confirm_removal", return_value=True):
+            window.remove_course(window.semester.courses[-1])
+        self.assertEqual(load_schedule(self.path).active.courses, [self.original])
+        source = make_semester("CSV", window.semester.monday, window.semester.weeks)
+        source.courses.append(Course(name="Imported"))
+        csv = self.path.with_name("courses.csv")
+        export_csv(source, csv)
+        with patch.object(QFileDialog, "getOpenFileName", return_value=(str(csv), "")):
+            window.file_action("import")
+        self.assertEqual(window.toast.message.text(), tr("main.import_added.one", count=1))
+
+        def saved_names():
+            return [course.name for course in load_schedule(self.path).active.courses]
+
+        for expected in ([], ["Edited"], ["Created"], []):
+            window.undo_course_change()
+            self.assertEqual(saved_names(), [self.original.name, *expected])
+        for expected in (["Created"], ["Edited"], [], ["Imported"]):
+            window.redo_course_change()
+            self.assertEqual(saved_names(), [self.original.name, *expected])
+        window.undo_course_change()
+        window.recolor_course(self.original.id, "lavender")
+        self.assertFalse(window._redo)
+
+    def test_list_sort_filters_menu_and_shortcuts_preserve_text_editing(self):
+        window = self.window
+        window.activateWindow()
+        self.app.processEvents()
+        window.semester.courses.extend([
+            Course(name="Session 10", weekday=4, start_period=10, end_period=10,
+                   start_week=10, kind="event", location="Lab 10"),
+            Course(name="Session 2", weekday=4, start_period=2, end_period=2,
+                   start_week=2, kind="event", location="Lab 2"),
+            Course(name="Read syllabus", weekday=1, kind="note"),
+        ])
+        window.refresh()
+        window.recolor_course(self.original.id, "lavender")
+        window.table.setFocus()
+        QTest.keyClick(window.table, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(window.pages.currentIndex(), 1)
+        self.assertTrue(window.search.hasFocus())
+        QTest.keyClicks(window.search, "tt")
+        QTest.keyClick(window.search, Qt.Key.Key_Left)
+        self.assertEqual(window.search.cursorPosition(), 1)
+        QTest.keyClick(window.search, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(window.search.text(), "")
+        self.assertEqual(self.window.semester.courses[0].color, "lavender")
+
+        window.type_filter.setCurrentIndex(window.type_filter.findData("event"))
+        window.day_filter.setCurrentIndex(window.day_filter.findData(4))
+        table = window.records
+        self.assertEqual(table.rowCount(), 2)
+        for column in (0, 1, 2, 4):
+            table.sortItems(column, Qt.SortOrder.DescendingOrder)
+            header = table.horizontalHeader()
+            position = QPoint(header.sectionViewportPosition(column) + header.sectionSize(column) // 2,
+                              header.height() // 2)
+            QTest.mouseClick(header.viewport(), Qt.MouseButton.LeftButton, pos=position)
+            self.assertEqual([table.item(i, 0).text() for i in range(2)], ["Session 2", "Session 10"])
+        menu = self.context_menu(table.viewport(), table.visualItemRect(table.item(0, 0)).center())
+        self.assertEqual([action.text() for action in menu.actions() if not action.isSeparator()],
+                         [tr("main.context.edit"), tr("main.context.copy"), tr("editor.delete")])
+        menu.close()
+        window.search.setText("Lab 10")
+        self.assertEqual(table.rowCount(), 1)
+        self.assertEqual(table.item(0, 0).text(), "Session 10")
+
+        window.select_page(0)
+        window.table.setFocus()
+        QTest.keyClick(window.table, Qt.Key.Key_Left, Qt.KeyboardModifier.AltModifier)
+        self.assertEqual(window.week, 1)
+        QTest.keyClick(window.table, Qt.Key.Key_Right)
+        self.assertEqual(window.week, 2)
+        QTest.keyClick(window.table, Qt.Key.Key_Right, Qt.KeyboardModifier.AltModifier)
+        self.assertEqual(window.week, 3)
+        QTest.keyClick(window.table, Qt.Key.Key_T, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(window.week, 2)
+        window.set_week(3)
+        QTest.keyClick(window.table, Qt.Key.Key_T)
+        self.assertEqual(window.week, 2)
+
+    def test_exports_and_out_of_term_messages_use_translated_nonmodal_toast(self):
+        window = self.window
+        target = self.path.with_name("backup.json")
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(target), "")):
+            window.file_action("backup")
+        self.assertTrue(target.is_file())
+        self.assertTrue(window.toast.isVisible())
+        self.assertTrue(window.toast.action_button.isVisible())
+        self.assertFalse(QApplication.activeModalWidget())
+        self.assertIn(str(target), window.toast.message.text())
+        window.toggle_language()
+        self.assertEqual(window.toast.action_button.text(), "Open Folder")
+        with patch("ui.main_window.QDesktopServices.openUrl") as opened:
+            window.toast.action_button.click()
+        self.assertEqual(Path(opened.call_args.args[0].toLocalFile()), target.parent)
+
+        window.semester.monday += timedelta(weeks=80)
+        window.go_today()
+        self.assertEqual(window.toast.message.text(), tr("main.today_outside_terms"))
+        self.assertFalse(window.toast.action_button.isVisible())
+
+    def test_theme_and_widget_visual_preferences_persist(self):
+        window = self.window
+        window.set_theme_mode("dark")
+        self.assertTrue(is_dark())
+        window.toggle_widget()
+        window.compact.slider.setValue(65)
+        self.assertEqual(window.base.opacity, 65)
+        self.assertEqual(window.windowOpacity(), 1.0)
+        window.set_widget_background_only(False)
+        self.assertEqual(window.base.opacity, 100)
+        self.assertAlmostEqual(window.windowOpacity(), .65, delta=.01)
+        window.set_widget_auto_hide(True)
+        window.toggle_outside_week(True)
+        window.set_theme_mode("light")
+        self.assertFalse(is_dark())
+        window.set_theme_mode("dark")
+        window.save_window_geometry()
+        window.hide()
+        restored = self.open_window(window.schedule)
+        self.assertEqual(restored.theme_combo.currentData(), "dark")
+        self.assertFalse(restored.widget_background_only)
+        self.assertTrue(restored.widget_auto_hide)
+        self.assertTrue(restored.show_outside_week)
+        self.assertEqual(restored.compact.slider.value(), 65)
+
+
+if __name__ == "__main__":
+    unittest.main()
