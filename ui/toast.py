@@ -43,14 +43,15 @@ class Toast(QFrame):
     def apply_theme(self):
         c = colors()
         self.setStyleSheet(f"""
-            QFrame#courseDeckToast {{ background: {c['surface']}; border: 1px solid {c['divider']};
+            QFrame#courseDeckToast {{ background: {c['toast_surface']}; border: 1px solid {c['toast_border']};
                 border-radius: 10px; }}
-            QLabel#toastMessage {{ color: {c['text']}; background: transparent; }}
+            QLabel#toastMessage {{ color: {c['toast_text']}; background: transparent; }}
             QPushButton#toastAction {{ border: 1px solid transparent; border-radius: 6px;
-                background: {c['accent_soft']}; color: {c['accent']}; font-weight: 600;
+                background: {c['toast_action']}; color: {c['toast_action_text']}; font-weight: 600;
                 padding: 4px 9px; }}
-            QPushButton#toastAction:hover {{ background: {c['hover']}; }}
-            QPushButton#toastAction:focus {{ border-color: {c['accent']}; }}
+            QPushButton#toastAction:hover {{ background: {c['toast_action_hover']}; }}
+            QPushButton#toastAction:pressed {{ background: {c['toast_action_pressed']}; }}
+            QPushButton#toastAction:focus {{ border-color: {c['toast_action_text']}; }}
         """)
 
     def show_message(self, text, action_text="", action=None):

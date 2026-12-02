@@ -286,8 +286,9 @@ class MainWindow(QMainWindow):
         top.addWidget(self.term_icon)
         self.term_combo = QComboBox()
         self.term_combo.setObjectName("termCombo")
-        self.term_combo.setMinimumWidth(208)
-        self.term_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.term_combo.setMinimumWidth(230)
+        self.term_combo.setMaximumWidth(360)
+        self.term_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.term_combo.activated.connect(self.switch_semester)
         top.addWidget(self.term_combo)
         top.addStretch()
@@ -366,7 +367,9 @@ class MainWindow(QMainWindow):
         bar.addWidget(self.lunch_button)
         layout.addWidget(self.week_tools)
         opacity = self.window_settings.value("widget/opacity", 94, type=int)
-        self.compact = WidgetControls(min(100, opacity), self.week_card)
+        self.compact = WidgetControls(opacity, self.week_card, background_only=self.widget_background_only)
+        if self.compact.slider.value() != opacity:
+            self.window_settings.setValue("widget/opacity", self.compact.slider.value())
         self.compact.opacityChanged.connect(self.set_widget_opacity)
         self.compact.pinRequested.connect(self.set_widget_pinned)
         self.compact.desktopRequested.connect(self.switch_layer)
@@ -377,7 +380,6 @@ class MainWindow(QMainWindow):
         self.compact.autoHideRequested.connect(self.set_widget_auto_hide)
         self.compact.backgroundOnlyRequested.connect(self.set_widget_background_only)
         self.compact.outsideWeekRequested.connect(self.toggle_outside_week)
-        self.compact.set_background_only(self.widget_background_only)
         self.compact.installEventFilter(self)
         self.compact.grip.installEventFilter(self)
         self.compact_dock = WidgetControlDock(self.compact, self.week_card)
@@ -840,7 +842,9 @@ class MainWindow(QMainWindow):
         candidate = deepcopy(self.schedule)
         semester = next(term for term in candidate.semesters if term.id == change.semester_id)
         semester.courses = deepcopy(change.before if undo else change.after)
-        if self.commit(candidate):
+        switched_semester = change.semester_id != self.schedule.active_id
+        candidate.active_id = change.semester_id
+        if self.commit(candidate, reset_week=switched_semester):
             destination.append(source.pop())
             self.update_shortcuts()
             self.show_notice("toast.undone" if undo else "toast.redone")

@@ -158,7 +158,7 @@ class _MiniDay(QPushButton):
         self.day = None
         self.in_week = self.scheduled = self.other_month = self.selected = self.today = False
         self.setObjectName("miniDay")
-        self.setFixedSize(22, 23)
+        self.setFixedSize(22, 26)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
 
@@ -177,7 +177,7 @@ class _MiniDay(QPushButton):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
-        bounds = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        bounds = QRectF((self.width() - 19) / 2, 1, 19, 19)
         if self.selected:
             painter.setBrush(QColor(palette["accent_hover" if self.isDown() else "accent"]))
             painter.drawEllipse(bounds)
@@ -197,12 +197,11 @@ class _MiniDay(QPushButton):
         tint = ("on_accent" if self.selected else "hint" if not self.isEnabled()
                 else "accent" if self.today or self.in_week else "muted" if self.other_month else "text")
         painter.setPen(QColor(palette[tint]))
-        text_bounds = QRectF(self.rect()).adjusted(0, 0, 0, -4 if self.scheduled else 0)
-        painter.drawText(text_bounds, Qt.AlignmentFlag.AlignCenter, self.text())
+        painter.drawText(bounds, Qt.AlignmentFlag.AlignCenter, self.text())
         if self.scheduled:
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(palette["on_accent" if self.selected else "accent"]))
-            painter.drawEllipse(QPointF(self.width() / 2, self.height() - 4), 1.45, 1.45)
+            painter.setBrush(QColor(palette["accent"]))
+            painter.drawEllipse(QPointF(bounds.center().x(), self.height() - 2.5), 1.45, 1.45)
 
 
 class _MiniDateGrid(QWidget):

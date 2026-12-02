@@ -1,15 +1,16 @@
 import unittest
 from datetime import date
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QColor, QPalette
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
 from models import make_semester
 from ui.course_dialog import CourseDialog
 from ui.next_class import NextClassCard
 from ui.settings_dialog import PeriodsDialog, SemesterDialog
 from ui.theme import DARK, DARK_COURSE_COLORS, LIGHT, apply_application_theme, colors, is_dark
+from ui.toast import Toast
 
 
 def luminance(color):
@@ -61,6 +62,32 @@ class ThemeTests(unittest.TestCase):
                 self.assertTrue(widget.isVisible())
                 self.assertIn(palette["surface"], widget.styleSheet())
             self.assertEqual(message.palette().color(QPalette.ColorRole.Window), QColor(palette["bg"]))
+
+    def test_toast_draws_a_distinct_panel_and_readable_action_in_both_themes(self):
+        parent = QWidget()
+        parent.resize(480, 280)
+        self.addCleanup(parent.close)
+        parent.show()
+        toast = Toast(parent)
+        toast.show_message("Course saved", "Undo", lambda: None)
+        toast._fade.setCurrentTime(toast.FADE_MS)
+        for mode, palette in (("light", LIGHT), ("dark", DARK)):
+            with self.subTest(mode=mode):
+                apply_application_theme(self.app, mode)
+                toast.apply_theme()
+                self.app.processEvents()
+                grab = parent.grab()
+                image = grab.toImage()
+                for point, token in ((QPoint(4, toast.height() // 2), "toast_surface"),
+                                     (QPoint(toast.width() // 2, 0), "toast_border")):
+                    sample = toast.mapTo(parent, point) * grab.devicePixelRatio()
+                    self.assertEqual(image.pixelColor(sample), QColor(palette[token]))
+                message_text = toast.message.palette().color(QPalette.ColorRole.WindowText)
+                action_text = toast.action_button.palette().color(QPalette.ColorRole.ButtonText)
+                self.assertGreaterEqual(contrast(message_text, palette["toast_surface"]), 4.5)
+                self.assertGreaterEqual(contrast(palette["toast_border"], palette["surface"]), 3)
+                for token in ("toast_action", "toast_action_hover", "toast_action_pressed"):
+                    self.assertGreaterEqual(contrast(action_text, palette[token]), 4.5)
 
     def test_system_mode_releases_the_explicit_override(self):
         apply_application_theme(self.app, "system")

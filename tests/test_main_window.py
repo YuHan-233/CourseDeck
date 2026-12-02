@@ -9,7 +9,7 @@ from unittest.mock import patch
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QTimer, Qt
 from PySide6.QtGui import QContextMenuEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFileDialog, QMenu, QStyle, QStyleOptionComboBox
+from PySide6.QtWidgets import QApplication, QComboBox, QFileDialog, QMenu, QStyle, QStyleOptionComboBox
 
 from i18n import _MESSAGES, set_language, tr
 from models import Course, Schedule, make_semester
@@ -243,6 +243,39 @@ class MainWindowTests(unittest.TestCase):
                                                 QStyle.SubControl.SC_ComboBoxArrow, combo)
             self.assertLess(label.right(), arrow.left())
 
+    def test_term_combo_fits_sample_name_and_grows_up_to_its_limit(self):
+        window = self.window
+        combo = window.term_combo
+        self.assertEqual(combo.sizeAdjustPolicy(), QComboBox.SizeAdjustPolicy.AdjustToContents)
+        # Windows' native font rendering fits the sample even at the narrowest window width.
+        window.resize(window.minimumWidth() if self.app.platformName() == "windows" else 1100, window.height())
+        sample_name = load_schedule(ROOT / "data" / "schedule.example.json").active.name
+        window.semester.name = sample_name
+        window.refresh()
+        for language in ("zh_CN", "en_US"):
+            with self.subTest(language=language):
+                self.app.processEvents()
+                options = QStyleOptionComboBox()
+                combo.initStyleOption(options)
+                label = combo.style().subControlRect(QStyle.ComplexControl.CC_ComboBox, options,
+                                                    QStyle.SubControl.SC_ComboBoxEditField, combo)
+                self.assertGreaterEqual(label.width(), options.fontMetrics.horizontalAdvance(combo.currentText()))
+            window.toggle_language()
+
+        window.resize(1100, window.height())
+        self.app.processEvents()
+        sample_width = combo.width()
+        window.semester.name = f"{sample_name} 2027"
+        window.refresh()
+        self.app.processEvents()
+        self.assertGreater(combo.width(), sample_width)
+
+        window.semester.name = "Long semester name " * 10
+        window.refresh()
+        self.app.processEvents()
+        self.assertEqual(combo.width(), combo.maximumWidth())
+        self.assertEqual(combo.toolTip(), window.semester.name)
+
     def test_dragging_a_course_writes_disk_and_keyboard_undo_redo_restore_it(self):
         window = self.window
         window.activateWindow()
@@ -250,7 +283,7 @@ class MainWindowTests(unittest.TestCase):
         table = window.table
         card = table._cards[self.original.id]
         pointer = window.windowHandle()
-        origin = card.mapTo(window, card.rect().center())
+        origin = card.mapTo(window, QPoint(card.width() // 2, 4))
         drop = table.viewport().mapTo(window, self.cell_point(3, 4))
         QTest.mousePress(pointer, Qt.MouseButton.LeftButton, pos=origin)
         QTest.mouseMove(pointer, drop)
@@ -264,6 +297,37 @@ class MainWindowTests(unittest.TestCase):
         self.assertEqual(load_schedule(self.path).active.courses, [self.original])
         QTest.keyClick(table, Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier)
         self.assertEqual(load_schedule(self.path).active.courses, [course])
+
+    def test_keyboard_undo_and_redo_return_to_the_affected_semester(self):
+        window = self.window
+        window.activateWindow()
+        self.app.processEvents()
+        first = window.semester
+        second = make_semester("Another term", first.monday, 6)
+        second.courses.append(Course(name="Different course", end_week=second.weeks))
+        window.schedule.semesters.append(second)
+        window.refresh()
+        window.recolor_course(self.original.id, "lavender")
+        edited = window.semester.courses[0]
+
+        for shortcut, expected, notice in (
+            (Qt.Key.Key_Z, self.original, "toast.undone"),
+            (Qt.Key.Key_Y, edited, "toast.redone"),
+        ):
+            window.switch_semester(window.term_combo.findData(second.id))
+            self.assertEqual(window.semester.id, second.id)
+            window.set_week(4)
+            window.table.setFocus()
+            QTest.keyClick(window.table, shortcut, Qt.KeyboardModifier.ControlModifier)
+
+            self.assertEqual(window.term_combo.currentData(), first.id)
+            self.assertEqual(window.week, 2)
+            self.assertEqual(window.table._cards[expected.id].course, expected)
+            self.assertEqual(window.toast.message.text(), tr(notice))
+            saved = load_schedule(self.path)
+            self.assertEqual(saved.active_id, first.id)
+            self.assertEqual(saved.active.courses, [expected])
+            self.assertEqual(saved.semesters[1].courses, second.courses)
 
     def test_course_history_covers_create_edit_delete_and_csv_import(self):
         window = self.window
@@ -402,6 +466,43 @@ class MainWindowTests(unittest.TestCase):
         self.assertTrue(restored.widget_auto_hide)
         self.assertTrue(restored.show_outside_week)
         self.assertEqual(restored.compact.slider.value(), 65)
+
+    def test_widget_opacity_clamps_and_persists_when_switching_modes(self):
+        window = self.window
+        window.toggle_widget()
+        controls = window.compact
+        self.assertEqual((controls.slider.minimum(), controls.slider.maximum()), (10, 100))
+        controls.slider.setValue(10)
+        self.assertEqual(window.base.opacity, 10)
+        self.assertEqual(window.windowOpacity(), 1.0)
+        self.assertEqual(window.window_settings.value("widget/opacity", type=int), 10)
+
+        controls.background_only_action.trigger()
+        self.assertFalse(window.widget_background_only)
+        self.assertEqual((controls.slider.minimum(), controls.slider.value()), (60, 60))
+        self.assertEqual(controls.percent.text(), "60%")
+        self.assertEqual(window.base.opacity, 100)
+        self.assertAlmostEqual(window.windowOpacity(), .60, delta=.01)
+        self.assertEqual(window.window_settings.value("widget/opacity", type=int), 60)
+
+        controls.background_only_action.trigger()
+        self.assertTrue(window.widget_background_only)
+        self.assertEqual((controls.slider.minimum(), controls.slider.value()), (10, 60))
+        self.assertEqual(window.base.opacity, 60)
+        self.assertEqual(window.windowOpacity(), 1.0)
+
+    def test_widget_restores_legacy_whole_window_opacity_at_the_new_minimum(self):
+        window = self.window
+        window.window_settings.setValue("widget/backgroundOnly", False)
+        window.window_settings.setValue("widget/opacity", 35)
+        window.hide()
+        restored = self.open_window(window.schedule)
+        self.assertFalse(restored.widget_background_only)
+        self.assertEqual((restored.compact.slider.minimum(), restored.compact.slider.value()), (60, 60))
+        self.assertEqual(restored.compact.percent.text(), "60%")
+        self.assertEqual(restored.window_settings.value("widget/opacity", type=int), 60)
+        restored.toggle_widget()
+        self.assertAlmostEqual(restored.windowOpacity(), .60, delta=.01)
 
 
 if __name__ == "__main__":

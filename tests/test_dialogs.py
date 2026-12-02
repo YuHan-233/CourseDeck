@@ -9,6 +9,7 @@ from i18n import get_language, set_language, tr
 from models import COLORS, Course, make_semester
 from ui.course_dialog import CourseDialog
 from ui.settings_dialog import PeriodsDialog, SemesterDialog
+from ui.theme import apply_application_theme
 
 
 class DialogTests(unittest.TestCase):
@@ -67,6 +68,25 @@ class DialogTests(unittest.TestCase):
         dialog.save.click()
         self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
         self.assertEqual(dialog.result_course.name, "New lecture")
+
+    def test_new_course_with_conflict_warning_uses_available_height(self):
+        apply_application_theme(self.app, "light")
+        area = self.app.primaryScreen().availableGeometry()
+        available_height = max(240, area.height() - 68)
+        self.semester.courses = [
+            Course(name=f"Conflicting lesson number {number}", weekday=2,
+                   start_period=number, end_period=number, end_week=5)
+            for number in (2, 3)
+        ]
+        for language in ("zh_CN", "en_US"):
+            with self.subTest(language=language):
+                set_language(language)
+                dialog = self.open_dialog(CourseDialog(self.semester, 3, weekday=2, period=2, end_period=3))
+                self.assertTrue(dialog.conflicts.isVisible())
+                self.assertEqual(dialog.height(), min(710, available_height))
+                if available_height >= 710 and area.width() >= 542:
+                    self.assertEqual(dialog.scroll.verticalScrollBar().maximum(), 0)
+                dialog.close()
 
     def test_smart_color_completion_type_and_language_refresh(self):
         dialog = self.open_dialog(CourseDialog(self.semester, 3))

@@ -21,6 +21,9 @@ LIGHT = {
     "accent_soft": "#EFF6FF", "accent_hover": "#1D55D0", "hover": "#F2F5F9",
     "on_accent": "#FFFFFF", "danger": "#B42318", "warning_bg": "#FFFBEB",
     "warning_ink": "#854D0E", "warning_border": "#FDE68A",
+    "toast_surface": "#212A38", "toast_border": "#354359", "toast_text": "#F8FAFC",
+    "toast_action": "#DBEAFE", "toast_action_hover": "#EFF6FF",
+    "toast_action_pressed": "#BBD5FC", "toast_action_text": "#17396B",
 }
 
 DARK = {
@@ -31,6 +34,9 @@ DARK = {
     "accent_soft": "#263B59", "accent_hover": "#B2D2FF", "hover": "#283649",
     "on_accent": "#102033", "danger": "#FFAA9A", "warning_bg": "#3B3020",
     "warning_ink": "#FFD087", "warning_border": "#755727",
+    "toast_surface": "#3D4D64", "toast_border": "#849FBD", "toast_text": "#F8FAFC",
+    "toast_action": "#BCD7FF", "toast_action_hover": "#DCEAFF",
+    "toast_action_pressed": "#A4C6F6", "toast_action_text": "#142D4C",
 }
 
 # Each course palette holds its fill, accent bar, and text, in that order.

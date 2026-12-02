@@ -371,7 +371,7 @@ class CourseDialog(_EditorDialog):
         self.save.clicked.connect(self._commit)
         self.kind_group.idClicked.connect(self._change_kind)
         self.retranslate()
-        self.fit(510, 680)
+        self.fit(510, 710)
         self.name_edit.setFocus()
 
     def retranslate(self):

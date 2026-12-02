@@ -324,6 +324,8 @@ _MESSAGES = {
     "date.period_span": ("第 {first}–{last} 节", "Periods {first}–{last}"),
     "date.week": ("第 {number} 周", "Week {number}"),
     "date.week_span": ("第 {first}–{last} 周", "Weeks {first}–{last}"),
+    "date.compact_week": ("{number}周", "Wk {number}"),
+    "date.compact_week_span": ("{first}–{last}周", "Wks {first}–{last}"),
     "calendar.scheduled": ("{date} · 有课程或临时日程", "{date} · Classes or events scheduled"),
     "timetable.lunch_range": ("午休 {start}–{end}", "Lunch {start}–{end}"),
     "timetable.outside_week": ("非本周", "Off week"),

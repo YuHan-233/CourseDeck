@@ -1,7 +1,7 @@
 """挂件上缘的透明度、置顶及窗口操作控件。"""
 
 from PySide6.QtCore import QEvent, QLineF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QColor, QCursor, QPainter, QPen
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QSlider, QWidget
 
 from i18n import tr
@@ -9,6 +9,7 @@ from ui.theme import colors
 from ui.widgets import button, icon, tint_button
 
 
+MIN_BACKGROUND_OPACITY = 10
 MIN_WIDGET_OPACITY = 60
 
 
@@ -24,11 +25,11 @@ class WidgetControls(QFrame):
     backgroundOnlyRequested = Signal(bool)
     outsideWeekRequested = Signal(bool)
 
-    def __init__(self, opacity, parent=None):
+    def __init__(self, opacity, parent=None, *, background_only=True):
         super().__init__(parent)
         self.setObjectName("widgetControls")
         self._overlay = False
-        self._background_only = True
+        self._background_only = background_only
         self.setCursor(Qt.CursorShape.SizeAllCursor)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(9, 2, 7, 2)
@@ -57,7 +58,7 @@ class WidgetControls(QFrame):
         self.caption.setObjectName("opacityLabel")
         layout.addWidget(self.caption)
         self.slider = QSlider(Qt.Orientation.Horizontal)
-        self.slider.setRange(MIN_WIDGET_OPACITY, 100)
+        self.slider.setRange(MIN_BACKGROUND_OPACITY if background_only else MIN_WIDGET_OPACITY, 100)
         self.slider.setPageStep(5)
         self.slider.setValue(opacity)
         self.slider.setFixedSize(76, 22)
@@ -173,6 +174,7 @@ class WidgetControls(QFrame):
     def set_background_only(self, enabled):
         self._background_only = enabled
         self.background_only_action.setChecked(enabled)
+        self.slider.setMinimum(MIN_BACKGROUND_OPACITY if enabled else MIN_WIDGET_OPACITY)
         self.retranslate_opacity()
 
     def set_outside_week(self, enabled):
@@ -216,7 +218,7 @@ class WidgetControlDock(QWidget):
         super().__init__(parent)
         self.controls = controls
         self.controls.setParent(parent)
-        self._auto_hide = self._inside = self._keyboard_active = False
+        self._auto_hide = self._keyboard_active = False
         self.hot_zone = _ControlHotZone(self)
         self.hot_zone.clicked.connect(self._focus_controls)
         self.hot_zone.installEventFilter(self)
@@ -274,17 +276,22 @@ class WidgetControlDock(QWidget):
         if self._auto_hide and self.isVisible():
             self._hide_timer.start()
 
+    def _pointer_in_dock(self):
+        position = QCursor.pos()
+        return any(widget.isVisible() and widget.rect().contains(widget.mapFromGlobal(position))
+                   for widget in (self.controls, self.hot_zone))
+
     def _hide_controls(self):
-        if self._inside or self._keyboard_active or self.controls.menu.isVisible():
+        if self._keyboard_active or self.controls.menu.isVisible():
             return
-        if QApplication.mouseButtons() != Qt.MouseButton.NoButton:
+        if self._pointer_in_dock() or QApplication.mouseButtons() != Qt.MouseButton.NoButton:
             self._schedule_hide()
         else:
             self.controls.hide()
 
     def _focus_controls(self):
         self._reveal_controls()
-        if not self._inside:
+        if not self._pointer_in_dock():
             self._keyboard_active = True
             self.controls.today.setFocus(Qt.FocusReason.TabFocusReason)
 
@@ -296,10 +303,8 @@ class WidgetControlDock(QWidget):
     def eventFilter(self, watched, event):
         if (watched in (self.hot_zone, self.controls) and self._auto_hide and self.isVisible()):
             if event.type() == QEvent.Type.Enter:
-                self._inside = True
                 self._reveal_controls()
             elif event.type() == QEvent.Type.Leave:
-                self._inside = False
                 self._schedule_hide()
         if watched == self.controls and event.type() in (QEvent.Type.LayoutRequest, QEvent.Type.StyleChange):
             self._sync_height()
@@ -323,7 +328,7 @@ class WidgetControlDock(QWidget):
     def hideEvent(self, event):
         super().hideEvent(event)
         self._hide_timer.stop()
-        self._inside = self._keyboard_active = False
+        self._keyboard_active = False
         self.controls.hide()
 
 

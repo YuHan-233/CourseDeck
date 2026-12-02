@@ -21,7 +21,7 @@ AXIS_WIDTH = 76
 HEADER_HEIGHT = 60
 BASE_HEIGHT = 42
 LUNCH_ROW_HEIGHT = 17
-COLLAPSED_LUNCH_HEIGHT = 15
+COLLAPSED_LUNCH_HEIGHT = 22
 CARD_MARGIN = 3
 GRID_RULE = 1
 CARD_RADIUS = 8
@@ -160,7 +160,8 @@ class _CourseCard(QPushButton):
         tag = course.parity if course.kind == "course" else course.kind
         self._tag = tr(f"item.badge.{tag}") if tag != "all" else ""
         if self.outside_week:
-            self._tag = tr("timetable.outside_week")
+            self._outside_week_detail = self._tag or _date_span("compact_week", course.start_week, course.end_week)
+            self._tag = f"{tr('timetable.outside_week')} · {self._outside_week_detail}"
         period = _date_span("period", course.start_period, course.end_period)
         separator = tr("timetable.accessible_separator")
         self.setAccessibleName(separator.join((course.name, tr(f"weekday.full.{course.weekday}"), period)))
@@ -282,8 +283,13 @@ class _CourseCard(QPushButton):
                        Qt.AlignmentFlag.AlignVCenter, status)
         elif self._tag:
             p.setFont(_font(self, 10))
-            caption = p.fontMetrics().elidedText(self._tag, Qt.TextElideMode.ElideRight, self.width() - 2 * CARD_PAD_X - 14)
-            w = p.fontMetrics().horizontalAdvance(caption) + 14
+            metrics = p.fontMetrics()
+            available = self.width() - 2 * CARD_PAD_X - 14
+            caption = self._tag
+            if self.outside_week and metrics.horizontalAdvance(caption) > available:
+                caption = self._outside_week_detail
+            caption = metrics.elidedText(caption, Qt.TextElideMode.ElideRight, available)
+            w = metrics.horizontalAdvance(caption) + 14
             tag = QRectF(CARD_PAD_X + 0.5, footer_y + 0.5, w - 1, BADGE_HEIGHT - 1)
             badge_border = QColor(accent)
             badge_border.setAlphaF(0.23)
@@ -442,6 +448,7 @@ class Timetable(QAbstractScrollArea):
         self._flashed_card_id = None
         self._background_opacity = 100
         self._move_card = self._move_origin = None
+        self._move_offset = 0
         self._move_position = self._move_target = None
         self._move_timer = QTimer(self, interval=45)
         self._move_timer.timeout.connect(self._scroll_card_move)
@@ -522,6 +529,7 @@ class Timetable(QAbstractScrollArea):
     def set_schedule(self, semester: Semester, week: int, lunch_collapsed: bool,
                      hide_empty_weekends=False, show_outside_week=False):
         self._clear_card_move()
+        QToolTip.hideText()
         self._flash_timer.stop()
         self._clear_flash()
         for button in self._cards.values():
@@ -723,6 +731,11 @@ class Timetable(QAbstractScrollArea):
             if event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
                 self._move_card = watched
                 self._move_origin = event.globalPosition().toPoint()
+                cell = self._cell_at(self.viewport().mapFromGlobal(self._move_origin))
+                course = watched.course
+                # A card spanning lunch can be grabbed between two period rows.
+                row = cell[1] if cell is not None else self.semester.lunch_after
+                self._move_offset = max(course.start_period, min(row, course.end_period)) - course.start_period
             elif watched is self._move_card and self._handle_card_move(watched, event):
                 return True
             elif event.type() == QEvent.Type.Enter:
@@ -782,10 +795,11 @@ class Timetable(QAbstractScrollArea):
         cell = self._cell_at(self.viewport().mapFromGlobal(point))
         if cell is None:
             return None
-        day, start = cell
+        day, row = cell
         course = self._move_card.course
-        end = start + course.end_period - course.start_period
-        return (day, start, end) if end <= len(self._row_heights) else None
+        span = course.end_period - course.start_period
+        start = max(1, min(row - self._move_offset, len(self._row_heights) - span))
+        return day, start, start + span
 
     def _position_move_preview(self):
         self._move_target = self._card_move_target(self._move_position)
@@ -819,6 +833,7 @@ class Timetable(QAbstractScrollArea):
         if self._move_card is not None and self._move_position is not None:
             self._move_card.setCursor(Qt.CursorShape.PointingHandCursor)
         self._move_card = self._move_origin = None
+        self._move_offset = 0
         self._move_position = self._move_target = None
         self._move_preview.hide()
 
@@ -952,9 +967,16 @@ class Timetable(QAbstractScrollArea):
     def viewportEvent(self, event):
         if event.type() == QEvent.Type.Leave and hasattr(self, "_hover_cell"):
             self._set_hover()
-        if event.type() == QEvent.Type.ToolTip and self._lunch_at(event.pos()):
-            QToolTip.showText(event.globalPos(), self._lunch_tooltip(), self.viewport())
-            return True
+        if event.type() == QEvent.Type.ToolTip:
+            viewport = self.viewport()
+            for card in self._cards.values():
+                if card.outside_week and card.geometry().contains(event.pos()):
+                    visible = card.geometry().intersected(viewport.rect())
+                    QToolTip.showText(event.globalPos(), card.toolTip(), viewport, visible, card.toolTipDuration())
+                    return True
+            if self._lunch_at(event.pos()):
+                QToolTip.showText(event.globalPos(), self._lunch_tooltip(), viewport)
+                return True
         return super().viewportEvent(event)
 
     def paintEvent(self, event):
@@ -1052,10 +1074,11 @@ class Timetable(QAbstractScrollArea):
         w = p.fontMetrics().horizontalAdvance(label) + 18
         cx = self.horizontalScrollBar().value() + self.viewport().width() // 2
         label_box = QRect(cx - w // 2, y + 1, w, max(1, h - 2))
-        p.setPen(QPen(QColor(c["line"]), 1, Qt.PenStyle.DotLine))
-        for offset in range(LUNCH_ROW_HEIGHT, h, LUNCH_ROW_HEIGHT):
-            p.drawLine(0, y + offset, label_box.left(), y + offset)
-            p.drawLine(label_box.right(), y + offset, width, y + offset)
+        if not self.lunch_collapsed:
+            p.setPen(QPen(QColor(c["line"]), 1, Qt.PenStyle.DotLine))
+            for offset in range(LUNCH_ROW_HEIGHT, h, LUNCH_ROW_HEIGHT):
+                p.drawLine(0, y + offset, label_box.left(), y + offset)
+                p.drawLine(label_box.right(), y + offset, width, y + offset)
         divider = QColor(c["divider"])
         p.fillRect(0, y - GRID_RULE, width, GRID_RULE, divider)
         p.fillRect(0, y + h - GRID_RULE, width, GRID_RULE, divider)
@@ -1114,43 +1137,55 @@ class Timetable(QAbstractScrollArea):
     def _paint_axis(self, p: QPainter, c: dict):
         p.save()
         p.translate(0, -self.verticalScrollBar().value())
+        pill_box = None
+        clear_box = QRectF()
+        if self._indicator_y is not None:
+            pill_font = _font(self, 11, QFont.Weight.DemiBold)
+            width = ceil(QFontMetricsF(pill_font, p.device()).horizontalAdvance(self._clock_text)) + 14
+            pill_box = QRectF(AXIS_WIDTH - width - 5, self._indicator_y - 9, width, 18)
+            # Omit entire overlapping labels so the canvas keeps its own opacity.
+            clear_box = pill_box.adjusted(-2, -2, 2, 2)
+        muted = QColor(c["muted"])
+        p.setPen(muted)
         for i, (top, h) in enumerate(zip(self._row_tops, self._row_heights)):
             mid = top + h // 2
-            p.setPen(QColor(c["muted"]))
-            p.setFont(_font(self, 14, QFont.Weight.DemiBold))
-            p.drawText(QRect(0, mid - 19, AXIS_WIDTH - 1, 21), Qt.AlignmentFlag.AlignCenter, f"{i + 1:02}")
-            period = self.semester.periods[i]
-            p.setFont(_font(self, 10))
-            p.setPen(QColor(c["muted"]))
-            p.drawText(QRect(0, mid + 1, AXIS_WIDTH - 1, 16),
-                       Qt.AlignmentFlag.AlignCenter, f"{period.start}–{period.end}")
+            number_box = QRect(0, mid - 19, AXIS_WIDTH - GRID_RULE, 21)
+            if not clear_box.intersects(QRectF(number_box)):
+                p.setFont(_font(self, 14, QFont.Weight.DemiBold))
+                p.drawText(number_box, Qt.AlignmentFlag.AlignCenter, f"{i + 1:02}")
+            time_box = QRect(0, mid + 1, AXIS_WIDTH - GRID_RULE, 16)
+            if not clear_box.intersects(QRectF(time_box)):
+                period = self.semester.periods[i]
+                p.setFont(_font(self, 10))
+                p.drawText(time_box, Qt.AlignmentFlag.AlignCenter, f"{period.start}–{period.end}")
             p.fillRect(0, top + h - GRID_RULE, AXIS_WIDTH, GRID_RULE, QColor(c["line"]))
         if self._lunch_height:
             box = QRect(0, self._lunch_top, AXIS_WIDTH, self._lunch_height)
             hovered = self.lunch_collapsed and self._lunch_handle.underMouse()
             p.fillRect(box, self._canvas_fill(c["accent_soft"] if hovered else c["header"],
                                               glass_tint=0.12 if hovered else 0.03))
-            p.setFont(_font(self, 10 if self.lunch_collapsed else 11, QFont.Weight.Medium))
-            p.setPen(QColor(c["accent"] if hovered else c["muted"]))
-            p.drawText(box, Qt.AlignmentFlag.AlignCenter, tr("timetable.lunch"))
-            if self.lunch_collapsed:
-                center_x = AXIS_WIDTH - 13
-                center_y = self._lunch_top + self._lunch_height / 2
-                p.drawLine(QPointF(center_x - 3, center_y - 1.5), QPointF(center_x, center_y + 1.5))
-                p.drawLine(QPointF(center_x, center_y + 1.5), QPointF(center_x + 3, center_y - 1.5))
+            center_y = self._lunch_top + self._lunch_height / 2
+            label_box = QRectF(0, center_y - 8, AXIS_WIDTH, 16)
+            if not clear_box.intersects(label_box):
+                p.setFont(_font(self, 10 if self.lunch_collapsed else 11, QFont.Weight.Medium))
+                p.setPen(QColor(c["accent"]) if hovered else muted)
+                p.drawText(label_box, Qt.AlignmentFlag.AlignCenter, tr("timetable.lunch"))
+                if self.lunch_collapsed:
+                    center_x = AXIS_WIDTH - 13
+                    p.drawLine(QPointF(center_x - 3, center_y - 1.5), QPointF(center_x, center_y + 1.5))
+                    p.drawLine(QPointF(center_x, center_y + 1.5), QPointF(center_x + 3, center_y - 1.5))
             p.fillRect(0, box.y() - GRID_RULE, AXIS_WIDTH, GRID_RULE, QColor(c["divider"]))
             p.fillRect(0, box.y() + box.height() - GRID_RULE, AXIS_WIDTH, GRID_RULE, QColor(c["divider"]))
-        if self._indicator_y is not None:
-            self._paint_time_pill(p, c)
+        if pill_box is not None:
+            p.setFont(pill_font)
+            self._paint_time_pill(p, c, pill_box)
         p.restore()
 
-    def _paint_time_pill(self, p: QPainter, c: dict):
+    def _paint_time_pill(self, p: QPainter, c: dict, box: QRectF):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setFont(_font(self, 11, QFont.Weight.DemiBold))
-        width = p.fontMetrics().horizontalAdvance(self._clock_text) + 14
-        box = QRectF(AXIS_WIDTH - width - 5, self._indicator_y - 9, width, 18)
         p.setPen(QPen(QColor(c["accent"]), 1.5))
-        p.drawLine(QPointF(box.right(), self._indicator_y), QPointF(AXIS_WIDTH, self._indicator_y))
+        y = box.center().y()
+        p.drawLine(QPointF(box.right(), y), QPointF(AXIS_WIDTH, y))
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(c["accent"]))
         p.drawRoundedRect(box, 9, 9)
