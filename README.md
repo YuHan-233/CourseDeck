@@ -10,10 +10,10 @@ CourseDeck（课序）是一款面向 Windows 的本地课表与桌面挂件。�
 
 ### 核心特性
 
-- 周课表支持单双周、自定义作息、折叠午休、收起空周末，以及预览非本周课程。小月历会标记有课程或日程的日期。
+- 周课表支持单双周、自定义作息、折叠午休和收起空周末。悬停在非本周课程上可查看详情与周次，小月历会标记有课程或日程的日期。
 - 拖选空白格可一次录入连续节次，拖动课程卡片可调整上课时段。表单提供冲突提示、自动补全和智能配色，课程列表支持排序、筛选和右键操作。
 - 浅色、深色和跟随系统三档主题可即时切换，界面支持简体中文和英语。侧栏实时显示课程或临时日程的倒计时与进度。
-- 挂件可浮动或嵌入 Windows 桌面，支持拖拽缩放、快捷切周、仅背景透明和控制栏自动隐藏。
+- 挂件可浮动或嵌入 Windows 桌面，支持拖拽缩放、快捷切周和控制栏自动隐藏。仅背景透明时可调至 10–100%，整窗透明时可调至 60–100%。
 - 支持多学期管理、JSON 备份与恢复，以及可在 Excel 中编辑的 CSV 导入、导出和模板。
 
 ### 截图
@@ -36,7 +36,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe main.py
 ```
 
-以后也可以双击 **Start-CourseDeck.cmd**。点击空白格或按 `Ctrl+N` 新建课程，点击课表卡片打开编辑器，点击小月历跳转日期。使用 `Alt+←` 和 `Alt+→` 切周、`Ctrl+T` 回本周、`Ctrl+F` 搜索。使用 `Ctrl+Z` 和 `Ctrl+Y` 撤销或重做本次运行中的课程变更。
+以后也可以双击 **Start-CourseDeck.cmd**。点击空白格或按 `Ctrl+N` 新建课程，点击本周课程卡片打开编辑器，点击小月历跳转日期。使用 `Alt+←` 和 `Alt+→` 切周、`Ctrl+T` 回本周、`Ctrl+F` 搜索。使用 `Ctrl+Z` 和 `Ctrl+Y` 撤销或重做本次运行中的课程变更，跨学期操作会切回受影响的学期。
 
 ### 数据与备份
 
@@ -67,10 +67,10 @@ CourseDeck is a local Windows timetable and desktop widget. Arrange classes, one
 
 ### Features
 
-- Set odd/even week rules and custom periods, fold the lunch break, hide empty weekends, and preview off-week classes. The mini calendar marks dates with classes or events.
+- Set odd/even week rules and custom periods, fold the lunch break, and hide empty weekends. Hover over an off-week class to see its details and teaching weeks. The mini calendar marks dates with classes or events.
 - Drag over empty cells to add consecutive periods or drag a card to move an entry. The editor offers conflict hints, autocomplete, and smart colors. The course list supports sorting, filters, and a context menu.
 - Switch instantly between light, dark, and system themes in either Simplified Chinese or English. The sidebar shows live countdowns and progress for classes and events.
-- Float the widget or embed it on the Windows desktop. Resize it, switch weeks, adjust the background opacity, and auto-hide its controls.
+- Float the widget or embed it on the Windows desktop. Resize it, switch weeks, and auto-hide its controls. Adjust opacity from 10–100% for the background alone or from 60–100% for the whole window.
 - Manage multiple terms, back up and restore with JSON, or use Excel-compatible CSV import, export, and templates.
 
 ### Screenshots
@@ -93,7 +93,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe main.py
 ```
 
-You can also double-click **Start-CourseDeck.cmd** after setup. Click an empty cell or press `Ctrl+N` to add a course. Click a card to edit it or select a date in the mini calendar to jump to its week. Use `Alt+Left` and `Alt+Right` to switch weeks, `Ctrl+T` for the current week, and `Ctrl+F` to search. Use `Ctrl+Z` and `Ctrl+Y` to undo or redo course changes during the current session.
+You can also double-click **Start-CourseDeck.cmd** after setup. Click an empty cell or press `Ctrl+N` to add a course. Click a class card in its teaching week to edit it or select a date in the mini calendar to jump to its week. Use `Alt+Left` and `Alt+Right` to switch weeks, `Ctrl+T` for the current week, and `Ctrl+F` to search. Use `Ctrl+Z` and `Ctrl+Y` to undo or redo course changes during the current session. CourseDeck switches to the affected term when needed.
 
 ### Data and backups
 
