@@ -10,15 +10,15 @@ CourseDeck（课序）是一款面向 Windows 的本地课表与桌面挂件。�
 
 ### 核心特性
 
-- 周课表支持单双周、自定义作息、折叠午休和收起空周末。悬停在非本周课程上可查看详情与周次，小月历会标记有课程或日程的日期。
-- 拖选空白格可一次录入连续节次，拖动课程卡片可调整上课时段。表单提供冲突提示、自动补全和智能配色，课程列表支持排序、筛选和右键操作。
-- 浅色、深色和跟随系统三档主题可即时切换，界面支持简体中文和英语。侧栏实时显示课程或临时日程的倒计时与进度。
+- 周课表支持单双周、自定义作息、折叠午休和收起空周末。当前时间线在课程卡片下方绘制，悬停在非本周课程上可查看详情与周次。小月历会标记有课程或日程的日期。
+- 拖选空白格可一次录入连续节次，拖动课程卡片可调整上课时段。卡片空间足够时会显示教师或备注。表单提供冲突提示、自动补全和智能配色，课程列表支持排序、筛选和右键操作。
+- 浅色、深色和跟随系统三档主题可即时切换。界面支持简体中文和英语，图标适配 Windows 高分屏。侧栏用课程色显示实时进度，点击倒计时卡片可定位到对应课程或日程。
 - 挂件可浮动或嵌入 Windows 桌面，支持拖拽缩放、快捷切周和控制栏自动隐藏。仅背景透明时可调至 10–100%，整窗透明时可调至 60–100%。
 - 支持多学期管理、JSON 备份与恢复，以及可在 Excel 中编辑的 CSV 导入、导出和模板。
 
 ### 截图
 
-![CourseDeck 中文每周课表，使用示例数据](docs/weekly-schedule-zh.png)
+![CourseDeck 浅色中文课表，使用示例数据](docs/weekly-schedule-zh.png)
 
 ### 快速启动
 
@@ -67,15 +67,15 @@ CourseDeck is a local Windows timetable and desktop widget. Arrange classes, one
 
 ### Features
 
-- Set odd/even week rules and custom periods, fold the lunch break, and hide empty weekends. Hover over an off-week class to see its details and teaching weeks. The mini calendar marks dates with classes or events.
-- Drag over empty cells to add consecutive periods or drag a card to move an entry. The editor offers conflict hints, autocomplete, and smart colors. The course list supports sorting, filters, and a context menu.
-- Switch instantly between light, dark, and system themes in either Simplified Chinese or English. The sidebar shows live countdowns and progress for classes and events.
+- Set odd/even week rules and custom periods, fold the lunch break, and hide empty weekends. The current-time line runs behind course cards. Hover over an off-week class to see its details and teaching weeks. The mini calendar marks dates with classes or events.
+- Drag over empty cells to add consecutive periods or drag a card to move an entry. Cards show the teacher or a note when space allows. The editor offers conflict hints, autocomplete, and smart colors. The course list supports sorting, filters, and a context menu.
+- Switch between light, dark, and system themes in either Simplified Chinese or English, with icons that scale on high-DPI Windows displays. The sidebar shows live progress in the course color. Click the countdown card to locate the class or event in the timetable.
 - Float the widget or embed it on the Windows desktop. Resize it, switch weeks, and auto-hide its controls. Adjust opacity from 10–100% for the background alone or from 60–100% for the whole window.
 - Manage multiple terms, back up and restore with JSON, or use Excel-compatible CSV import, export, and templates.
 
 ### Screenshots
 
-![CourseDeck weekly schedule in English with example data](docs/weekly-schedule-en.png)
+![CourseDeck dark-theme weekly schedule in English with example data](docs/weekly-schedule-en.png)
 
 ### Quick start
 
