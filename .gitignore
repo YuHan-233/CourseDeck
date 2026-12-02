@@ -1,0 +1,19 @@
+# Python and virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+
+# PyInstaller output
+/build/
+/dist/
+*.spec
+
+# Private schedules and machine-specific state
+/data/schedule.json
+/data/.schedule.json.*.tmp
+/data/*.lock
+/data/window.ini
+
+# Existing screenshots contain a personal timetable
+/docs/preview.png
+/docs/widget.png

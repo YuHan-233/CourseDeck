@@ -1,0 +1,260 @@
+"""导航图标、应用标识及可跳转至任一教学周的小月历。"""
+
+import calendar
+from datetime import date, timedelta
+
+from PySide6.QtCore import QDate, QLocale, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtWidgets import (
+    QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
+    QVBoxLayout, QWidget,
+)
+
+from i18n import get_language, tr
+from ui.theme import colors
+
+
+def icon(name, color, size=20):
+    """以两倍分辨率绘制导航图标与课程色标。"""
+    canvas = QPixmap(size * 2, size * 2)
+    canvas.fill(Qt.GlobalColor.transparent)
+    p = QPainter(canvas)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.scale(size * 2 / 24, size * 2 / 24)
+    p.setPen(QPen(QColor(color), 1.65, Qt.PenStyle.SolidLine,
+                  Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+
+    def line(*coords):
+        path = QPainterPath(QPointF(*coords[:2]))
+        for index in range(2, len(coords), 2):
+            path.lineTo(*coords[index:index + 2])
+        p.drawPath(path)
+
+    def box(x, y, w, h, r=2):
+        p.drawRoundedRect(QRectF(x, y, w, h), r, r)
+
+    if name in ("calendar", "today", "term"):
+        box(3.5, 5, 17, 16)
+        line(7.5, 3, 7.5, 7)
+        line(16.5, 3, 16.5, 7)
+        line(4, 10, 20, 10)
+        if name == "calendar":
+            line(9, 11, 9, 20)
+            line(15, 11, 15, 20)
+        elif name == "today":
+            box(10, 13, 4, 4, 1)
+    elif name == "list":
+        for y in (6, 12, 18):
+            box(3.5, y - 1.5, 3, 3, .7)
+            line(10, y, 20, y)
+    elif name == "sliders":
+        for y, x in ((6, 10), (12, 16), (18, 8)):
+            line(3, y, x - 2, y)
+            box(x - 2, y - 2, 4, 4, 1)
+            line(x + 2, y, 21, y)
+    elif name == "folder":
+        line(3, 8, 3, 6, 4.5, 4.5, 10, 4.5, 12.5, 7, 19.5, 7, 21, 8.5,
+             21, 18.5, 19.5, 20, 4.5, 20, 3, 18.5, 3, 8, 20, 8)
+    elif name == "widget":
+        box(3, 4, 18, 16, 3)
+        line(10, 5, 10, 19)
+        line(13, 9, 17.5, 9)
+    elif name == "plus":
+        line(12, 5, 12, 19)
+        line(5, 12, 19, 12)
+    elif name == "left":
+        line(14.5, 6, 8.5, 12, 14.5, 18)
+    elif name == "right":
+        line(9.5, 6, 15.5, 12, 9.5, 18)
+    elif name == "rest":
+        box(4, 8, 12, 10, 3)
+        line(16, 9, 19, 9, 20.5, 10.5, 20.5, 12.5, 19, 14, 16, 14)
+        line(3, 20.5, 19, 20.5)
+        line(7, 3.5, 7, 5.5)
+        line(12, 3.5, 12, 5.5)
+    elif name == "clock":
+        p.drawEllipse(QRectF(3, 3, 18, 18))
+        line(12, 6.5, 12, 12, 15.5, 14)
+    elif name == "search":
+        p.drawEllipse(QRectF(3.5, 3.5, 12, 12))
+        line(14, 14, 20, 20)
+    elif name == "back":
+        box(3, 4, 18, 16, 2)
+        line(3, 9, 21, 9)
+    elif name == "pin":
+        line(8, 4, 16, 4, 15, 9, 18.5, 13.5, 5.5, 13.5, 9, 9, 8, 4)
+        line(12, 14, 12, 21)
+    elif name == "close":
+        line(6, 6, 18, 18)
+        line(18, 6, 6, 18)
+    elif name == "grip":
+        for x in (9, 15):
+            for y in (6, 12, 18):
+                p.drawPoint(QPointF(x, y))
+    elif name == "more":
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(color))
+        for x in (5.5, 12, 18.5):
+            p.drawEllipse(QPointF(x, 12), 1.6, 1.6)
+    elif name == "book":
+        box(4, 4, 16, 16, 2)
+        line(8, 5, 8, 19)
+        line(11, 9, 16, 9)
+    elif name == "dot":
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(color))
+        p.drawEllipse(QRectF(5, 5, 14, 14))
+    p.end()
+    canvas.setDevicePixelRatio(2)
+    return QIcon(canvas)
+
+
+def brand_icon():
+    canvas = QPixmap(128, 128)
+    canvas.fill(Qt.GlobalColor.transparent)
+    p = QPainter(canvas)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.scale(4, 4)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(colors()["accent"]))
+    p.drawRoundedRect(QRectF(0, 0, 32, 32), 8.5, 8.5)
+    # 三条错落的书脊，呼应周表中的跨节卡片。
+    for x, y, h, shade in ((7, 8, 13, "#FFFFFF"), (13.5, 11, 13, "#D5E7FF"),
+                            (20, 7, 12, "#A4CAFF")):
+        p.setBrush(QColor(shade))
+        p.drawRoundedRect(QRectF(x, y, 4.8, h), 2, 2)
+    p.end()
+    return QIcon(canvas)
+
+
+def button(text="", symbol=None, role="plain", tip=None):
+    item = QPushButton(text)
+    item.setProperty("role", role)
+    item.setCursor(Qt.CursorShape.PointingHandCursor)
+    if symbol:
+        item.setProperty("symbol", symbol)
+        item.setIconSize(QSize(17, 17))
+        tint_button(item)
+    if tip:
+        item.setToolTip(tip)
+    item.setAccessibleName(tip or text.strip())
+    return item
+
+
+def tint_button(item):
+    if not item.property("symbol"):
+        return
+    palette = colors()
+    color = ("#FFFFFF" if item.property("role") == "primary" else
+             palette["accent"] if item.isChecked() else palette["muted"])
+    item.setIcon(icon(item.property("symbol"), color))
+
+
+class MiniCalendar(QFrame):
+    datePicked = Signal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("miniCalendar")
+        self.month = date.today().replace(day=1)
+        self.start = date.today()
+        self.selected = self.start
+        self.low = self.high = self.start
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(2, 12, 2, 10)
+        layout.setSpacing(6)
+        bar = QHBoxLayout()
+        self.title = QLabel()
+        self.title.setObjectName("miniTitle")
+        bar.addWidget(self.title)
+        bar.addStretch()
+        self.previous = button(symbol="left", role="tiny")
+        self.next = button(symbol="right", role="tiny")
+        self.previous.clicked.connect(lambda: self.move_month(-1))
+        self.next.clicked.connect(lambda: self.move_month(1))
+        bar.addWidget(self.previous)
+        bar.addWidget(self.next)
+        layout.addLayout(bar)
+        grid = QGridLayout()
+        grid.setSpacing(1)
+        self.weekday_labels = []
+        for column in range(7):
+            label = QLabel()
+            label.setObjectName("miniDayName")
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            grid.addWidget(label, 0, column)
+            self.weekday_labels.append(label)
+        self.days = []
+        for index in range(42):
+            day = QPushButton()
+            day.setObjectName("miniDay")
+            day.setFixedSize(22, 22)
+            day.setCursor(Qt.CursorShape.PointingHandCursor)
+            day.clicked.connect(lambda checked=False, b=day: self.datePicked.emit(b.day))
+            grid.addWidget(day, index // 7 + 1, index % 7, Qt.AlignmentFlag.AlignCenter)
+            self.days.append(day)
+        layout.addLayout(grid)
+        self.retranslate()
+
+    def retranslate(self):
+        for control, key in ((self.previous, "calendar.previous"), (self.next, "calendar.next")):
+            text = tr(key)
+            control.setToolTip(text)
+            control.setAccessibleName(text)
+        for day, label in enumerate(self.weekday_labels, 1):
+            label.setText(tr(f"weekday.mini.{day}"))
+            label.setAccessibleName(tr(f"weekday.full.{day}"))
+        self.redraw()
+
+    def select_week(self, start, low, high, selected_day=None):
+        self.start, self.low, self.high = start, low, high
+        if selected_day is not None:
+            self.selected = selected_day
+        elif not 0 <= (self.selected - start).days < 7:
+            today = date.today()
+            self.selected = today if 0 <= (today - start).days < 7 else start
+        self.month = self.selected.replace(day=1)
+        self.redraw()
+
+    def move_month(self, step):
+        if step < 0:
+            self.month = (self.month - timedelta(days=1)).replace(day=1)
+        else:
+            self.month += timedelta(days=calendar.monthrange(self.month.year, self.month.month)[1])
+        self.redraw()
+
+    def redraw(self):
+        locale = QLocale(get_language())
+        month = QDate(self.month.year, self.month.month, 1)
+        self.title.setText(locale.toString(month, tr("calendar.month_format")))
+        self.previous.setEnabled(self.month > self.low.replace(day=1))
+        self.next.setEnabled(self.month < self.high.replace(day=1))
+        first = self.month - timedelta(days=self.month.weekday())
+        today = date.today()
+        for index, b in enumerate(self.days):
+            ordinal = first.toordinal() + index
+            if ordinal > date.max.toordinal():
+                b.setEnabled(False)
+                b.setText("")
+                b.setToolTip("")
+                b.setAccessibleName("")
+                state = "empty"
+            else:
+                b.day = date.fromordinal(ordinal)
+                b.setText(str(b.day.day))
+                full_date = QDate(b.day.year, b.day.month, b.day.day)
+                caption = locale.toString(full_date, QLocale.FormatType.LongFormat)
+                b.setToolTip(caption)
+                b.setAccessibleName(caption)
+                b.setEnabled(self.low <= b.day <= self.high)
+                if b.day == self.selected:
+                    state = "selected"
+                elif b.day == today:
+                    state = "today"
+                elif 0 <= (b.day - self.start).days < 7:
+                    state = "week"
+                else:
+                    state = "other" if b.day.month != self.month.month else "normal"
+            b.setProperty("state", state)
+            b.style().unpolish(b)
+            b.style().polish(b)

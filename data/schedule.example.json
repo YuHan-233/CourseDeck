@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "settings": {
+    "language": "zh_CN"
+  },
+  "active_id": "sample-term",
+  "semesters": [
+    {
+      "id": "sample-term",
+      "name": "示例学期 / Sample Term",
+      "monday": "2026-08-31",
+      "weeks": 18,
+      "periods": [
+        {"start": "08:00", "end": "08:45"},
+        {"start": "08:55", "end": "09:40"},
+        {"start": "10:00", "end": "10:45"},
+        {"start": "10:55", "end": "11:40"},
+        {"start": "11:50", "end": "12:35"},
+        {"start": "14:00", "end": "14:45"},
+        {"start": "14:55", "end": "15:40"},
+        {"start": "16:00", "end": "16:45"},
+        {"start": "16:55", "end": "17:40"},
+        {"start": "17:50", "end": "18:35"},
+        {"start": "19:00", "end": "19:45"},
+        {"start": "19:55", "end": "20:40"},
+        {"start": "20:50", "end": "21:35"}
+      ],
+      "courses": [
+        {
+          "id": "sample-programming",
+          "name": "程序设计 / Programming",
+          "location": "教学楼 A101 / Room A101",
+          "weekday": 1,
+          "start_period": 1,
+          "end_period": 2,
+          "start_week": 1,
+          "end_week": 18,
+          "color": "sky_blue"
+        },
+        {
+          "id": "sample-mathematics",
+          "name": "线性代数 / Linear Algebra",
+          "location": "教学楼 A205 / Room A205",
+          "weekday": 2,
+          "start_period": 3,
+          "end_period": 4,
+          "start_week": 1,
+          "end_week": 18,
+          "color": "lavender"
+        },
+        {
+          "id": "sample-physics",
+          "name": "物理实验 / Physics Lab",
+          "location": "实验室 B102 / Lab B102",
+          "weekday": 3,
+          "start_period": 6,
+          "end_period": 8,
+          "start_week": 1,
+          "end_week": 18,
+          "parity": "odd",
+          "color": "mint_green",
+          "notes": "请携带实验记录本。 / Bring a lab notebook."
+        },
+        {
+          "id": "sample-writing",
+          "name": "学术写作 / Academic Writing",
+          "location": "图书馆 C201 / Library C201",
+          "weekday": 4,
+          "start_period": 3,
+          "end_period": 4,
+          "start_week": 1,
+          "end_week": 18,
+          "parity": "even",
+          "color": "coral_orange"
+        },
+        {
+          "id": "sample-review",
+          "name": "期中复习 / Midterm Review",
+          "location": "图书馆 C105 / Library C105",
+          "weekday": 5,
+          "start_period": 7,
+          "end_period": 8,
+          "start_week": 8,
+          "end_week": 8,
+          "kind": "event",
+          "color": "amber_yellow"
+        }
+      ],
+      "lunch_after": 5,
+      "lunch_rows": 2
+    }
+  ]
+}
