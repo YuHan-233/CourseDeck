@@ -2,6 +2,8 @@
 
 [简体中文](#简体中文) | [English](#english)
 
+[**下载 Windows x64 便携版 / Download for Windows x64**](https://github.com/YuHan-233/CourseDeck/releases/latest/download/CourseDeck-Windows-x64.exe) · [发布页 / Release Page](https://github.com/YuHan-233/CourseDeck/releases/latest)
+
 ## 简体中文
 
 CourseDeck 是一款用 Python 和 PySide6 编写的 Windows 桌面课表。它把课程、临时日程和备注整理到每周视图，支持将课表显示为桌面挂件。课表保存在本机。
@@ -18,6 +20,12 @@ CourseDeck 是一款用 Python 和 PySide6 编写的 Windows 桌面课表。它�
 ![CourseDeck 中文每周课表，使用示例数据](docs/weekly-schedule-zh.png)
 
 ### 快速启动
+
+#### 运行便携版
+
+下载 `CourseDeck-Windows-x64.exe`，放到有写入权限的文件夹中，双击运行。便携版适用于 Windows x64，无需安装 Python。
+
+#### 从源代码启动
 
 在装有 Python 3.10 或更高版本的 Windows 电脑上，从项目目录打开 PowerShell 并运行以下命令。
 
@@ -67,6 +75,12 @@ CourseDeck is a Windows desktop timetable built with Python and PySide6. It brin
 ![CourseDeck weekly schedule in English with example data](docs/weekly-schedule-en.png)
 
 ### Quick start
+
+#### Run the portable app
+
+Download `CourseDeck-Windows-x64.exe`, save it in a folder you can write to, and double-click it. The portable app runs on Windows x64 without a Python installation.
+
+#### Run from source
 
 On Windows with Python 3.10 or newer, open PowerShell in the project directory and run the following commands.
 
