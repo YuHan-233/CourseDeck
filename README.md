@@ -2,7 +2,7 @@
 
 [简体中文](#简体中文) | [English](#english)
 
-[**下载 Windows x64 便携版 / Download for Windows x64**](https://github.com/YuHan-233/CourseDeck/releases/latest/download/CourseDeck-Windows-x64.exe) · [发布页 / Release Page](https://github.com/YuHan-233/CourseDeck/releases/latest)
+[**下载 Windows x64 便携版 / Download for Windows x64**](https://github.com/YuHan-233/CourseDeck/releases/download/v0.5.2/CourseDeck-Windows-x64-v0.5.2.exe) · [最新发布页 / Latest Release](https://github.com/YuHan-233/CourseDeck/releases/latest)
 
 ## 简体中文
 
@@ -24,7 +24,7 @@ CourseDeck（课序）是一款面向 Windows 的本地课表与桌面挂件。�
 
 #### 运行便携版
 
-下载 `CourseDeck-Windows-x64.exe`，放到有写入权限的文件夹中，双击运行。便携版适用于 Windows x64，无需安装 Python。
+从发布页下载带版本号的 EXE（文件名格式为 `CourseDeck-Windows-x64-v<版本号>.exe`），放到有写入权限的文件夹中，双击运行。便携版适用于 Windows x64，无需安装 Python。
 
 #### 从源代码启动
 
@@ -81,7 +81,7 @@ CourseDeck is a local Windows timetable and desktop widget. Arrange classes, one
 
 #### Run the portable app
 
-Download `CourseDeck-Windows-x64.exe`, save it in a folder you can write to, and double-click it. The portable app runs on Windows x64 without a Python installation.
+Download the versioned EXE (`CourseDeck-Windows-x64-v<version>.exe`) from the release page, save it in a folder you can write to, and double-click it. The portable app runs on Windows x64 without a Python installation.
 
 #### Run from source
 
