@@ -372,8 +372,9 @@ class MainWindow(QMainWindow):
         self.search.setPlaceholderText(tr("main.search"))
         self.records.setHorizontalHeaderLabels([tr(f"main.list.header.{key}") for key in LIST_HEADERS])
         for item, key in zip(self.nav_buttons, PAGES):
-            item.setText("  " + tr(key))
-            item.setAccessibleName(tr(key))
+            text = tr(key)
+            item.setText("  " + text.replace("&", "&&"))
+            item.setAccessibleName(text)
         for item, key in (
             (self.widget_button, "main.widget_mode"),
             (self.add_button, "main.new_course"),

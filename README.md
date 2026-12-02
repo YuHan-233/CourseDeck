@@ -15,9 +15,7 @@ CourseDeck 是一款用 Python 和 PySide6 编写的 Windows 桌面课表。它�
 
 ### 截图
 
-| 每周课表 | 桌面挂件 |
-| --- | --- |
-| 截图待补 | 截图待补 |
+![CourseDeck 中文每周课表，使用示例数据](docs/weekly-schedule-zh.png)
 
 ### 快速启动
 
@@ -66,9 +64,7 @@ CourseDeck is a Windows desktop timetable built with Python and PySide6. It brin
 
 ### Screenshots
 
-| Weekly schedule | Desktop widget |
-| --- | --- |
-| Screenshot placeholder | Screenshot placeholder |
+![CourseDeck weekly schedule in English with example data](docs/weekly-schedule-en.png)
 
 ### Quick start
 
