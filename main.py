@@ -153,7 +153,7 @@ def main():
                 peer = server.nextPendingConnection()
                 peer.disconnectFromServer()
                 peer.deleteLater()
-            window.show_from_tray()
+            window.activate_from_launch()
 
         window.languageChanged.connect(update_language)
         server.newConnection.connect(activate_existing)

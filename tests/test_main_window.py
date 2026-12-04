@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QTime, QTimer, Qt
 from PySide6.QtGui import QColor, QContextMenuEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QComboBox, QFileDialog, QFrame, QMenu, QStyle, QStyleOptionComboBox
+from PySide6.QtWidgets import QApplication, QComboBox, QFileDialog, QFrame, QMenu, QStyle, QStyleOptionComboBox, QWidget
 
 from i18n import _MESSAGES, set_language, tr
 from main import Tray
@@ -587,7 +587,8 @@ class MainWindowTests(unittest.TestCase):
         point = table.visualItemRect(table.item(0, 0)).center()
         QTest.mouseClick(table.viewport(), Qt.MouseButton.RightButton, pos=point)
         menu = QApplication.activePopupWidget() or self.context_menu(table.viewport(), point)
-        remove = next(action for action in menu.actions() if action.text() == tr("main.context.delete_selected", count=2))
+        self.assertEqual([action.text() for action in menu.actions()], [tr("main.context.delete_selected", count=2)])
+        remove = menu.actions()[0]
         with patch("ui.main_window.confirm_removal", return_value=True) as confirm:
             QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(remove).center())
         confirm.assert_called_once()
@@ -744,6 +745,32 @@ class MainWindowTests(unittest.TestCase):
         self.assertFalse(restored.resize_handles[RIGHT | BOTTOM].isHidden())
         self.assertFalse(restored.window_settings.value("widget/locked", type=bool))
 
+    def test_widget_lock_dismisses_move_undo_and_guards_course_history(self):
+        window = self.window
+        window.toggle_widget()
+        window.move_course(self.original.id, 3, 2, 3)
+        self.assertTrue(window.toast.action_button.isVisible())
+        self.assertEqual(window.toast.action_button.text(), tr("toast.undo"))
+
+        window.compact.lock.click()
+        self.assertFalse(window.toast.isVisible())
+        self.assertFalse(window.undo_shortcut.isEnabled())
+        window.toast.action_button.click()
+        window.undo_course_change()
+        self.assertEqual(load_schedule(self.path).active.courses[0].weekday, 3)
+
+        window.compact.lock.click()
+        window.undo_course_change()
+        self.assertEqual(load_schedule(self.path).active.courses[0].weekday, self.original.weekday)
+        window.compact.lock.click()
+        self.assertFalse(window.redo_shortcut.isEnabled())
+        window.redo_course_change()
+        self.assertEqual(load_schedule(self.path).active.courses[0].weekday, self.original.weekday)
+
+        window.compact.lock.click()
+        window.redo_course_change()
+        self.assertEqual(load_schedule(self.path).active.courses[0].weekday, 3)
+
     def test_widget_menu_and_main_toolbar_share_view_preferences(self):
         window = self.window
         controls = window.compact
@@ -777,9 +804,33 @@ class MainWindowTests(unittest.TestCase):
         QTest.mouseClick(window.widget_button, Qt.MouseButton.LeftButton)
         self.app.processEvents()
         self.assertTrue(window.widget_mode)
-        self.assertIsNone(window.focusWidget())
-        QTest.keyClick(window, Qt.Key.Key_Tab)
-        self.assertIs(window.focusWidget(), window.compact.previous)
+        self.assertIs(window.focusWidget(), window.base)
+
+        window.hide()
+        window.show_from_tray()
+        self.check_widget_focus_after_activation(window)
+
+    def test_startup_widget_keeps_focus_off_buttons_after_activation(self):
+        self.window.window_settings.setValue("widget/active", True)
+        self.window.window_settings.sync()
+        self.window.hide()
+        restored = self.open_window(self.window.schedule, show=False)
+        restored.show_at_startup()
+        self.assertTrue(restored.widget_mode)
+        self.check_widget_focus_after_activation(restored)
+
+    def check_widget_focus_after_activation(self, window):
+        other = QWidget()
+        other.show()
+        other.activateWindow()
+        self.assertTrue(QTest.qWaitForWindowActive(other, 1000))
+        QTimer.singleShot(0, window.activateWindow)
+        self.assertTrue(QTest.qWaitForWindowActive(window, 1000))
+        self.assertIs(self.app.focusWidget(), window.base)
+        QTest.keyClick(window.base, Qt.Key.Key_Tab)
+        self.assertIs(self.app.focusWidget(), window.compact.previous)
+        QTest.keyClick(window.compact.previous, Qt.Key.Key_Tab)
+        self.assertIs(self.app.focusWidget(), window.compact.next)
 
     def test_startup_restores_widget_modes_and_tray_actions(self):
         window = self.window
@@ -823,6 +874,42 @@ class MainWindowTests(unittest.TestCase):
         normal.show_at_startup()
         self.assertTrue(normal.isVisible())
         self.assertFalse(normal.widget_mode)
+
+    def test_launch_activation_restores_embedded_widget_to_main_window(self):
+        window = self.window
+        window.select_page(1)
+        window.toggle_widget()
+        layer = Mock(attached=True)
+        layer.detach.side_effect = lambda: setattr(layer, "attached", False)
+        window.layer = layer
+
+        with (patch.object(window, "raise_") as raise_window,
+              patch.object(window, "activateWindow") as activate):
+            window.activate_from_launch()
+        layer.detach.assert_called_once()
+        raise_window.assert_called_once()
+        activate.assert_called_once()
+        self.assertTrue(window.isVisible())
+        self.assertFalse(window.widget_mode)
+        self.assertEqual(window.pages.currentIndex(), 1)
+        self.assertFalse(window.window_settings.value("widget/active", type=bool))
+
+    def test_launch_activation_shows_and_raises_normal_and_floating_windows(self):
+        window = self.window
+        for widget_mode in (False, True):
+            with self.subTest(widget_mode=widget_mode):
+                if widget_mode:
+                    window.toggle_widget()
+                window.hide()
+                with (patch.object(window.layer, "detach") as detach,
+                      patch.object(window, "raise_") as raise_window,
+                      patch.object(window, "activateWindow") as activate):
+                    window.activate_from_launch()
+                detach.assert_not_called()
+                raise_window.assert_called_once()
+                activate.assert_called_once()
+                self.assertTrue(window.isVisible())
+                self.assertEqual(window.widget_mode, widget_mode)
 
     def test_startup_embedding_failure_falls_back_to_floating_without_warning(self):
         window = self.window

@@ -69,7 +69,9 @@ class IconLabel(QLabel):
         self.update()
 
     def paintEvent(self, event):
-        self._icon.paint(QPainter(self), self.contentsRect())
+        painter = QPainter(self)
+        self._icon.paint(painter, self.contentsRect())
+        painter.end()
 
 
 def icon(name, color, size=20):
@@ -143,9 +145,13 @@ def _draw_symbol(p, name, color):
         line(12, 14, 12, 21)
     elif name in ("lock", "unlock"):
         box(5, 10, 14, 10)
-        shackle = QPainterPath(QPointF(8, 10 if name == "lock" else 7))
-        shackle.cubicTo(8, 2.5, 16, 2.5, 16, 7)
-        shackle.lineTo(16, 10)
+        shackle = QPainterPath(QPointF(8, 10))
+        if name == "lock":
+            shackle.cubicTo(8, 2.5, 16, 2.5, 16, 7)
+            shackle.lineTo(16, 10)
+        else:
+            shackle.lineTo(8, 8)
+            shackle.cubicTo(8, 1, 18, 1, 20.5, 6)
         p.drawPath(shackle)
         line(12, 14, 12, 16)
     elif name == "close":

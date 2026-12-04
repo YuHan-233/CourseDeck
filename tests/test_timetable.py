@@ -190,23 +190,35 @@ class TimetableTests(unittest.TestCase):
         self.assertEqual(len(moves), 1)
         self.assertEqual(len(clicks), 1)
 
-    def test_move_conflicts_ignore_the_source_and_off_week_courses(self):
+    def test_move_conflicts_check_shared_teaching_weeks_with_hidden_cards(self):
         table = self.table
-        self.semester.courses.append(Course(name="Next week", weekday=3, start_period=1, end_period=3,
-                                            start_week=2, end_week=2))
-        table.set_schedule(self.semester, 1, True, True, show_outside_week=True)
-        card = table._cards[self.course.id]
-        start = self.cell_point(2, 1)
-        handle = table.windowHandle()
-        QTest.mousePress(handle, Qt.MouseButton.LeftButton, pos=self.viewport.mapTo(table, start))
-        for day in (3, 2):
-            self.move_pointer(self.viewport, self.cell_point(day, 1))
-            self.assertTrue(table._move_preview.isVisible())
-            self.assertFalse(table._move_preview.conflicting)
-        QTest.keyClick(card, Qt.Key.Key_Escape)
-        QTest.mouseRelease(handle, Qt.MouseButton.LeftButton, pos=self.viewport.mapTo(table, start))
-        self.assertFalse(card.picked_up)
-        self.assertFalse(table._move_preview.isVisible())
+        odd = Course(name="Odd weeks", weekday=3, start_period=3, end_period=4, parity="odd", end_week=16)
+        even = Course(name="Even weeks", weekday=4, start_period=1, end_period=3, parity="even", end_week=16)
+        later = Course(name="Later odd weeks", weekday=5, start_period=1, end_period=3,
+                       parity="odd", start_week=11, end_week=15)
+        self.semester.courses.extend((odd, even, later))
+
+        for week, parity, end_week, targets in (
+            (8, "all", 16, ((3, True), (2, False))),
+            (7, "odd", 9, ((4, False), (5, False), (3, True))),
+        ):
+            with self.subTest(week=week, parity=parity):
+                self.course.parity = parity
+                self.course.end_week = end_week
+                table.set_schedule(self.semester, week, True, True, show_outside_week=False)
+                self.assertNotIn((odd if week == 8 else even).id, table._cards)
+                card = table._cards[self.course.id]
+                start = self.cell_point(2, 1)
+                handle = table.windowHandle()
+                QTest.mousePress(handle, Qt.MouseButton.LeftButton, pos=self.viewport.mapTo(table, start))
+                for day, conflicting in targets:
+                    self.move_pointer(self.viewport, self.cell_point(day, 1))
+                    self.assertTrue(table._move_preview.isVisible())
+                    self.assertEqual(table._move_preview.conflicting, conflicting)
+                QTest.keyClick(card, Qt.Key.Key_Escape)
+                QTest.mouseRelease(handle, Qt.MouseButton.LeftButton, pos=self.viewport.mapTo(table, start))
+                self.assertFalse(card.picked_up)
+                self.assertFalse(table._move_preview.isVisible())
 
     def test_card_drag_keeps_the_grabbed_period_and_clamps_to_first_and_last_rows(self):
         moves = []

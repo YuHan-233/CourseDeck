@@ -853,8 +853,9 @@ class Timetable(QAbstractScrollArea):
         rect = self._span_preview_rect(*self._move_target)
         rect.translate(-self.horizontalScrollBar().value(), -self.verticalScrollBar().value())
         course = self._move_card.course
-        conflicting = any(card is not self._move_card and not card.outside_week
-                          and card.course.overlaps_periods(*self._move_target) for card in self._cards.values())
+        weeks = [week for week in range(course.start_week, course.end_week + 1) if course.occurs(week)]
+        conflicting = any(item.id != course.id and item.overlaps_periods(*self._move_target)
+                          and any(item.occurs(week) for week in weeks) for item in self.semester.courses)
         self._move_preview.set_details(course.name, conflicting)
         self._move_preview.setGeometry(rect)
         self._move_preview.show()

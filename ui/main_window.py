@@ -958,10 +958,12 @@ class MainWindow(QMainWindow):
         return True
 
     def undo_course_change(self):
-        self.apply_course_history(self._undo, self._redo, undo=True)
+        if not self.table.read_only:
+            self.apply_course_history(self._undo, self._redo, undo=True)
 
     def redo_course_change(self):
-        self.apply_course_history(self._redo, self._undo, undo=False)
+        if not self.table.read_only:
+            self.apply_course_history(self._redo, self._undo, undo=False)
 
     def apply_course_history(self, source, destination, *, undo):
         if not source:
@@ -1042,22 +1044,22 @@ class MainWindow(QMainWindow):
         if course is None:
             return
         menu = QMenu(self)
-        menu.addAction(tr("main.context.edit"), lambda: self.edit_course(course_id))
-        menu.addAction(tr("main.context.copy"), lambda: self.copy_course(course))
-        if selected_ids is None:
-            palette = menu.addMenu(tr("main.context.color"))
-            for key in COLORS:
-                action = palette.addAction(icon("dot", course_colors(key)[1], 12), tr(f"item.color.{key}"),
-                                           lambda checked=False, value=key: self.recolor_course(course_id, value))
-                action.setCheckable(True)
-                action.setChecked(course.color == key)
-        else:
-            menu.addAction(tr("main.context.locate"), lambda: self.locate_course(course_id))
-        menu.addSeparator()
         if selected_ids and len(selected_ids) > 1:
             menu.addAction(tr("main.context.delete_selected", count=len(selected_ids)),
                            lambda: self.remove_courses(selected_ids))
         else:
+            menu.addAction(tr("main.context.edit"), lambda: self.edit_course(course_id))
+            menu.addAction(tr("main.context.copy"), lambda: self.copy_course(course))
+            if selected_ids is None:
+                palette = menu.addMenu(tr("main.context.color"))
+                for key in COLORS:
+                    action = palette.addAction(icon("dot", course_colors(key)[1], 12), tr(f"item.color.{key}"),
+                                               lambda checked=False, value=key: self.recolor_course(course_id, value))
+                    action.setCheckable(True)
+                    action.setChecked(course.color == key)
+            else:
+                menu.addAction(tr("main.context.locate"), lambda: self.locate_course(course_id))
+            menu.addSeparator()
             menu.addAction(tr("editor.delete"), lambda: self.remove_course(course))
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(position)
@@ -1504,7 +1506,6 @@ class MainWindow(QMainWindow):
             self.toggle_widget()
             if embedded:
                 self._apply_widget_layer(pinned=self._prefer_pinned, embedded=True, warn_on_failure=False)
-                self.clear_widget_focus()
         else:
             self.show()
 
@@ -1559,17 +1560,16 @@ class MainWindow(QMainWindow):
         self.table.set_background_opacity(0 if entering else 100)
         self.apply_widget_lock()
         self.apply_widget_opacity()
-        self.show()
+        self.base.setFocusPolicy(Qt.FocusPolicy.ClickFocus if entering else Qt.FocusPolicy.NoFocus)
         if entering:
-            self.clear_widget_focus()
+            # Give Qt a default focus target outside the Tab chain before window activation.
+            self.base.setFocus(Qt.FocusReason.OtherFocusReason)
+        else:
+            self.base.clearFocus()
+        self.show()
         self.update_resize_handles()
         self._changing_mode = False
         self.save_window_geometry()
-
-    def clear_widget_focus(self):
-        focused = self.focusWidget()
-        if focused is not None:
-            focused.clearFocus()
 
     def set_widget_locked(self, locked):
         self.widget_locked = locked
@@ -1582,6 +1582,7 @@ class MainWindow(QMainWindow):
         locked = self.widget_mode and self.widget_locked
         if locked:
             self._drag = self._resize = None
+            self.clear_undo_notice()
         self.table.set_read_only(locked)
         self.update_shortcuts()
 
@@ -1658,6 +1659,11 @@ class MainWindow(QMainWindow):
         if not self.layer.attached:
             self.raise_()
             self.activateWindow()
+
+    def activate_from_launch(self):
+        if self.layer.attached:
+            self.toggle_widget()
+        self.show_from_tray()
 
     def closeEvent(self, event):
         self.save_window_geometry()
