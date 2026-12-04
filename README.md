@@ -8,6 +8,12 @@
 
 CourseDeck（课序）是一款面向 Windows 的本地课表与桌面挂件。用周课表安排课程、临时日程和格子备注，再从侧栏查看当前进度和下一项安排。
 
+### 0.5.3 更新
+
+- 锁定挂件可防止误移动、缩放和编辑课表，同时保留切周、课程悬停提示和更多菜单。
+- 挂件菜单新增「折叠午休」和「隐藏空周末」，并与常规窗口同步。自动隐藏的控制栏展开时增加边框和阴影，鼠标切换到挂件时会清除初始焦点框。
+- 重启时恢复挂件与桌面嵌入状态。嵌入失败时自动使用浮动挂件，托盘显示或隐藏挂件时保留当前模式。
+
 ### 核心特性
 
 - 周课表支持单双周、自定义作息、折叠午休和收起空周末。当前时间线在课程卡片下方绘制，悬停在非本周课程上可查看详情与周次。小月历会标记有课程或日程的日期。
@@ -64,6 +70,12 @@ python -m venv .venv
 ## English
 
 CourseDeck is a local Windows timetable and desktop widget. Arrange classes, one-off events, and cell notes in a weekly view, then check what's in progress and what's next from the sidebar.
+
+### Changes in 0.5.3
+
+- Lock the widget to prevent accidental movement, resizing, and timetable edits. Week navigation, course tooltips, and the options menu stay available.
+- Fold lunch and hide empty weekends from the widget menu. Both settings stay in sync with the main window. The auto-hidden toolbar reveals with a border and shadow, and clicking to enter widget mode clears the initial focus ring.
+- CourseDeck restores widget mode and desktop embedding on startup. If embedding fails, it opens as a floating widget. Showing or hiding the widget from the tray keeps its current mode.
 
 ### Features
 
