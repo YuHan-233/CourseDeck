@@ -174,6 +174,13 @@ class _CourseCard(QPushButton):
         self.setToolTip(_tooltip(self.course, self.active))
         self.update()
 
+    def set_read_only(self, enabled):
+        if enabled:
+            self.setDown(False)
+            self.clearFocus()
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus if enabled else Qt.FocusPolicy.StrongFocus)
+        self.setCursor(Qt.CursorShape.ArrowCursor if enabled else Qt.CursorShape.PointingHandCursor)
+
     def set_active(self, active: bool):
         if self.active != active:
             self.active = active
@@ -397,6 +404,7 @@ class Timetable(QAbstractScrollArea):
         self.semester: Semester | None = None
         self.week = 1
         self.lunch_collapsed = False
+        self.read_only = False
         self._cards: dict[str, _CourseCard] = {}
         self._lanes: dict[str, tuple[int, int]] = {}
         self._card_rects: dict[str, QRect] = {}
@@ -495,6 +503,26 @@ class Timetable(QAbstractScrollArea):
         self._corner.update()
         self._move_preview.update()
 
+    def set_read_only(self, enabled):
+        if enabled == self.read_only:
+            return
+        self.read_only = enabled
+        self._clear_card_move()
+        self._pressed_cell = self._drag_range = None
+        self._lunch_pressed = False
+        self._set_hover()
+        for card in self._cards.values():
+            if not card.outside_week:
+                card.set_read_only(enabled)
+        self._lunch_handle.setEnabled(not enabled)
+        self._lunch_handle.setToolTip(self._lunch_tooltip())
+        self._axis.update()
+        self.viewport().update()
+
+    def _activate_card(self, course_id):
+        if not self.read_only:
+            self.courseClicked.emit(course_id)
+
     def set_schedule(self, semester: Semester, week: int, lunch_collapsed: bool,
                      hide_empty_weekends=False, show_outside_week=False):
         self._clear_card_move()
@@ -526,7 +554,8 @@ class Timetable(QAbstractScrollArea):
         for course in displayed:
             button = _CourseCard(course, self.viewport(), outside_week=course.id in outside_ids)
             if not button.outside_week:
-                button.clicked.connect(lambda checked=False, key=course.id: self.courseClicked.emit(key))
+                button.set_read_only(self.read_only)
+                button.clicked.connect(lambda checked=False, key=course.id: self._activate_card(key))
                 button.installEventFilter(self)
             self._cards[course.id] = button
             button.show()
@@ -688,6 +717,11 @@ class Timetable(QAbstractScrollArea):
 
     def eventFilter(self, watched, event):
         if isinstance(watched, _CourseCard):
+            if self.read_only and event.type() in (
+                QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease, QEvent.Type.MouseButtonDblClick,
+                QEvent.Type.ContextMenu,
+            ):
+                return True
             if event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
                 self._move_card = watched
                 self._move_origin = event.globalPosition().toPoint()
@@ -875,7 +909,7 @@ class Timetable(QAbstractScrollArea):
         return (day, min(start, end), max(start, end)) if start != end else None
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
+        if not self.read_only and event.button() == Qt.MouseButton.LeftButton:
             point = event.position().toPoint()
             self._pressed_cell = self._empty_cell_at(point)
             self._lunch_pressed = self._lunch_at(point)
@@ -885,7 +919,7 @@ class Timetable(QAbstractScrollArea):
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
+        if not self.read_only and event.button() == Qt.MouseButton.LeftButton:
             point = event.position().toPoint()
             cell = self._cell_at(point)
             selection = self._selection_at(cell)
@@ -906,6 +940,9 @@ class Timetable(QAbstractScrollArea):
         super().mouseReleaseEvent(event)
 
     def mouseMoveEvent(self, event):
+        if self.read_only:
+            super().mouseMoveEvent(event)
+            return
         point = event.position().toPoint()
         cell = self._cell_at(point)
         self._set_hover(cell if cell not in self._occupied_cells else None, self._lunch_at(point))
@@ -917,7 +954,7 @@ class Timetable(QAbstractScrollArea):
         super().mouseMoveEvent(event)
 
     def contextMenuEvent(self, event):
-        cell = self._empty_cell_at(event.pos())
+        cell = None if self.read_only else self._empty_cell_at(event.pos())
         if cell is not None:
             self.cellContextRequested.emit(*cell, event.globalPos())
             event.accept()
@@ -1062,7 +1099,8 @@ class Timetable(QAbstractScrollArea):
         return tr("timetable.lunch" if self.lunch_collapsed else "timetable.lunch_break")
 
     def _lunch_tooltip(self):
-        return f"{tr('main.expand_noon')} · {self._lunch_label()}"
+        label = self._lunch_label()
+        return label if self.read_only else f"{tr('main.expand_noon')} · {label}"
 
     def _paint_lunch(self, p: QPainter, c: dict, time_in_lunch: bool):
         width, y, h = self._day_edges[-1], self._lunch_top, self._lunch_height
@@ -1164,7 +1202,8 @@ class Timetable(QAbstractScrollArea):
             p.fillRect(0, top + h - GRID_RULE, AXIS_WIDTH, GRID_RULE, QColor(c["line"]))
         if self._lunch_height:
             box = QRect(0, self._lunch_top, AXIS_WIDTH, self._lunch_height)
-            hovered = self.lunch_collapsed and self._lunch_handle.underMouse()
+            expandable = self.lunch_collapsed and not self.read_only
+            hovered = expandable and self._lunch_handle.underMouse()
             p.fillRect(box, self._canvas_fill(c["accent_soft"] if hovered else c["header"],
                                               glass_tint=0.12 if hovered else 0.03))
             center_y = self._lunch_top + self._lunch_height / 2
@@ -1173,7 +1212,7 @@ class Timetable(QAbstractScrollArea):
                 p.setFont(_font(self, 10 if self.lunch_collapsed else 11, QFont.Weight.Medium))
                 p.setPen(QColor(c["accent"]) if hovered else muted)
                 p.drawText(label_box, Qt.AlignmentFlag.AlignCenter, tr("timetable.lunch"))
-                if self.lunch_collapsed:
+                if expandable:
                     center_x = AXIS_WIDTH - 13
                     p.drawLine(QPointF(center_x - 3, center_y - 1.5), QPointF(center_x, center_y + 1.5))
                     p.drawLine(QPointF(center_x, center_y + 1.5), QPointF(center_x + 3, center_y - 1.5))

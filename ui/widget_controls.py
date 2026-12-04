@@ -2,7 +2,9 @@
 
 from PySide6.QtCore import QEvent, QLineF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QPainter, QPen
-from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QSlider, QWidget
+from PySide6.QtWidgets import (
+    QApplication, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QMenu, QPushButton, QSlider, QWidget,
+)
 
 from i18n import tr
 from ui.theme import colors
@@ -24,12 +26,19 @@ class WidgetControls(QFrame):
     autoHideRequested = Signal(bool)
     backgroundOnlyRequested = Signal(bool)
     outsideWeekRequested = Signal(bool)
+    lockRequested = Signal(bool)
+    lunchRequested = Signal(bool)
+    weekendsRequested = Signal(bool)
 
     def __init__(self, opacity, parent=None, *, background_only=True):
         super().__init__(parent)
         self.setObjectName("widgetControls")
         self._overlay = False
         self._background_only = background_only
+        self._shadow = QGraphicsDropShadowEffect(self, blurRadius=12, xOffset=0, yOffset=3)
+        self._shadow.setColor(QColor(0, 0, 0, 85))
+        self._shadow.setEnabled(False)
+        self.setGraphicsEffect(self._shadow)
         self.setCursor(Qt.CursorShape.SizeAllCursor)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(9, 2, 7, 2)
@@ -71,6 +80,10 @@ class WidgetControls(QFrame):
         layout.addWidget(self.percent)
         self.slider.valueChanged.connect(self._opacity_changed)
 
+        self.lock = button(symbol="unlock", role="compact")
+        self.lock.setCheckable(True)
+        self.lock.clicked.connect(self.lockRequested)
+        layout.addWidget(self.lock)
         self.pin = button(symbol="pin", role="compact")
         self.pin.setCheckable(True)
         self.pin.clicked.connect(self.pinRequested)
@@ -87,6 +100,13 @@ class WidgetControls(QFrame):
         self.background_only_action.setCheckable(True)
         self.background_only_action.setChecked(self._background_only)
         self.background_only_action.triggered.connect(self.backgroundOnlyRequested)
+        self.menu.addSeparator()
+        self.lunch_action = self.menu.addAction("")
+        self.lunch_action.setCheckable(True)
+        self.lunch_action.triggered.connect(self.lunchRequested)
+        self.weekends_action = self.menu.addAction("")
+        self.weekends_action.setCheckable(True)
+        self.weekends_action.triggered.connect(self.weekendsRequested)
         self.outside_week_action = self.menu.addAction("")
         self.outside_week_action.setCheckable(True)
         self.outside_week_action.triggered.connect(self.outsideWeekRequested)
@@ -121,7 +141,7 @@ class WidgetControls(QFrame):
                 border: 1px solid {c['accent']}; border-radius: 5px; }}
         """)
         self.grip.setIcon(icon("grip", c["hint"]))
-        for control in (self.previous, self.next, self.pin, self.more):
+        for control in (self.previous, self.next, self.lock, self.pin, self.more):
             tint_button(control)
 
     def retranslate_opacity(self):
@@ -141,6 +161,7 @@ class WidgetControls(QFrame):
             item.setAccessibleName(tr(key))
         self.set_week(self._week, self._week_count, self._is_current)
         self.retranslate_opacity()
+        self.set_locked(self.lock.isChecked())
         self.pin.setText(tr("widget.pin"))
         self.pin.setAccessibleName(tr("widget.pin"))
         self.pin.setToolTip(tr("widget.unpin_tooltip" if self.pin.isChecked() else "widget.pin_tooltip"))
@@ -149,6 +170,8 @@ class WidgetControls(QFrame):
         self.desktop_action.setText(tr("widget.embed"))
         self.auto_hide_action.setText(tr("widget.auto_hide"))
         self.background_only_action.setText(tr("widget.background_only"))
+        self.lunch_action.setText(tr("main.collapse_noon"))
+        self.weekends_action.setText(tr("widget.hide_empty_weekends"))
         self.outside_week_action.setText(tr("main.show_outside_week"))
         self.return_action.setText(tr("widget.return"))
         self.close_action.setText(tr("widget.close"))
@@ -179,9 +202,25 @@ class WidgetControls(QFrame):
     def set_outside_week(self, enabled):
         self.outside_week_action.setChecked(enabled)
 
+    def set_view_options(self, lunch_collapsed, hide_empty_weekends, *, has_lunch):
+        self.lunch_action.setChecked(lunch_collapsed)
+        self.lunch_action.setEnabled(has_lunch)
+        self.weekends_action.setChecked(hide_empty_weekends)
+
+    def set_locked(self, locked):
+        self.lock.setChecked(locked)
+        self.lock.setProperty("symbol", "lock" if locked else "unlock")
+        text = tr("widget.unlock" if locked else "widget.lock")
+        self.lock.setAccessibleName(text)
+        self.lock.setToolTip(text)
+        tint_button(self.lock)
+        self.grip.setVisible(not locked)
+        self.setCursor(Qt.CursorShape.ArrowCursor if locked else Qt.CursorShape.SizeAllCursor)
+
     def set_overlay(self, enabled):
         if enabled != self._overlay:
             self._overlay = enabled
+            self._shadow.setEnabled(enabled)
             self.apply_theme()
 
     def resizeEvent(self, event):
@@ -261,7 +300,8 @@ class WidgetControlDock(QWidget):
     def _position_controls(self):
         if self.width() > 0:
             height = self.controls.sizeHint().height()
-            self.controls.setGeometry(self.x(), self.y(), self.width(), height)
+            inset = 5 if self._auto_hide else 0
+            self.controls.setGeometry(self.x() + inset, self.y(), self.width() - 2 * inset, height)
             self.hot_zone.setGeometry(self.rect())
 
     def _reveal_controls(self):

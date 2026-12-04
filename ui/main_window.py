@@ -139,6 +139,7 @@ class MainWindow(QMainWindow):
         self._prefer_pinned = self.window_settings.value("widget/pinned", True, type=bool)
         self.widget_background_only = self.window_settings.value("widget/backgroundOnly", True, type=bool)
         self.widget_auto_hide = self.window_settings.value("widget/autoHide", False, type=bool)
+        self.widget_locked = self.window_settings.value("widget/locked", False, type=bool)
         self.week = self.current_week()
         self.lunch_collapsed = self.window_settings.value("view/lunchCollapsed", False, type=bool)
         self.hide_empty_weekends = self.window_settings.value("view/hideEmptyWeekends", False, type=bool)
@@ -385,6 +386,10 @@ class MainWindow(QMainWindow):
         self.compact.autoHideRequested.connect(self.set_widget_auto_hide)
         self.compact.backgroundOnlyRequested.connect(self.set_widget_background_only)
         self.compact.outsideWeekRequested.connect(self.toggle_outside_week)
+        self.compact.lockRequested.connect(self.set_widget_locked)
+        self.compact.set_locked(self.widget_locked)
+        self.compact.lunchRequested.connect(self.set_lunch_collapsed)
+        self.compact.weekendsRequested.connect(self.toggle_weekends)
         self.compact.installEventFilter(self)
         self.compact.grip.installEventFilter(self)
         self.compact_dock = WidgetControlDock(self.compact, self.week_card)
@@ -524,8 +529,9 @@ class MainWindow(QMainWindow):
         self.update_subtitle()
 
     def build_shortcuts(self):
+        self.new_course_shortcut = QShortcut(QKeySequence("Ctrl+N"), self, activated=self.add_course)
         for sequence, callback in (
-            ("Ctrl+N", self.add_course), ("Ctrl+F", self.focus_search), ("Ctrl+T", self.go_today),
+            ("Ctrl+F", self.focus_search), ("Ctrl+T", self.go_today),
             ("Alt+Left", lambda: self.set_week(self.week - 1)), ("Alt+Right", lambda: self.set_week(self.week + 1)),
         ):
             QShortcut(QKeySequence(sequence), self, activated=callback)
@@ -549,8 +555,10 @@ class MainWindow(QMainWindow):
         adjusting = isinstance(focused, (QComboBox, QAbstractSlider))
         for shortcut in self.non_input_shortcuts:
             shortcut.setEnabled(not (editing or adjusting))
-        self.undo_shortcut.setEnabled(bool(self._undo) and not editing)
-        self.redo_shortcut.setEnabled(bool(self._redo) and not editing)
+        can_edit = not self.table.read_only
+        self.new_course_shortcut.setEnabled(can_edit)
+        self.undo_shortcut.setEnabled(can_edit and bool(self._undo) and not editing)
+        self.redo_shortcut.setEnabled(can_edit and bool(self._redo) and not editing)
 
     def focus_search(self):
         if self.widget_mode:
@@ -689,6 +697,8 @@ class MainWindow(QMainWindow):
             item.setAccessibleName(item.text())
         self.weekend_button.setToolTip(tr("main.empty_weekends_tip"))
         self.weekend_button.setChecked(self.hide_empty_weekends)
+        self.compact.set_view_options(self.lunch_collapsed, self.hide_empty_weekends,
+                                      has_lunch=self.semester.lunch_rows > 0)
         self.outside_week_button.setText(tr("main.outside_week_short"))
         self.outside_week_button.setAccessibleName(tr("main.show_outside_week"))
         self.outside_week_button.setToolTip(tr("main.show_outside_week_tip"))
@@ -749,8 +759,11 @@ class MainWindow(QMainWindow):
             self.show_week(now if follow_today and self.week == self.semester.week_of(now) else None)
 
     def toggle_lunch(self):
-        self.lunch_collapsed = not self.lunch_collapsed
-        self.window_settings.setValue("view/lunchCollapsed", self.lunch_collapsed)
+        self.set_lunch_collapsed(not self.lunch_collapsed)
+
+    def set_lunch_collapsed(self, checked):
+        self.lunch_collapsed = checked
+        self.window_settings.setValue("view/lunchCollapsed", checked)
         self.show_week()
 
     def toggle_weekends(self, checked):
@@ -1182,7 +1195,7 @@ class MainWindow(QMainWindow):
                 set_titlebar_theme(hwnd, dark=is_dark())
 
     def eventFilter(self, watched, event):
-        if self.widget_mode and watched in (self.compact, self.compact.grip):
+        if self.widget_mode and not self.widget_locked and watched in (self.compact, self.compact.grip):
             if event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
                 self._drag = event.globalPosition().toPoint()
                 if not self.layer.attached and self.windowHandle().startSystemMove():
@@ -1236,16 +1249,17 @@ class MainWindow(QMainWindow):
             LEFT | BOTTOM: (0, height - corner, corner, corner),
             RIGHT | BOTTOM: (width - grip, height - grip, grip, grip),
         }
-        embedded = self.widget_mode and self.layer.attached
+        can_resize = self.widget_mode and not self.widget_locked
+        embedded = can_resize and self.layer.attached
         for edges, handle in self.resize_handles.items():
-            visible = self.widget_mode and (not embedded or handle.corner)
+            visible = can_resize and (not embedded or handle.corner)
             if visible:
                 handle.setGeometry(*regions[edges])
                 handle.raise_()
             handle.setVisible(visible)
 
     def start_widget_resize(self, edges, position):
-        if self.widget_mode:
+        if self.widget_mode and not self.widget_locked:
             self._resize = (edges, position, self.widget_screen_geometry())
 
     def resize_widget(self, position):
@@ -1298,9 +1312,14 @@ class MainWindow(QMainWindow):
             self.geometry_timer.start()
 
     def save_window_geometry(self):
-        if self._changing_mode or self.isMinimized():
+        if self._changing_mode:
             return
         self.geometry_timer.stop()
+        self.window_settings.setValue("widget/active", self.widget_mode)
+        self.window_settings.setValue("widget/embedded", self.widget_mode and self.layer.attached)
+        if self.isMinimized():
+            self.window_settings.sync()
+            return
         if self.widget_mode:
             self._widget_geometry = self.widget_screen_geometry()
             self.window_settings.setValue("widget/geometry", self._widget_geometry)
@@ -1323,6 +1342,16 @@ class MainWindow(QMainWindow):
         super().changeEvent(event)
         if event.type() == QEvent.Type.WindowStateChange:
             self.schedule_geometry_save()
+
+    def show_at_startup(self):
+        if self.window_settings.value("widget/active", False, type=bool):
+            embedded = self.window_settings.value("widget/embedded", False, type=bool)
+            self.toggle_widget()
+            if embedded:
+                self._apply_widget_layer(pinned=self._prefer_pinned, embedded=True, warn_on_failure=False)
+                self.clear_widget_focus()
+        else:
+            self.show()
 
     def toggle_widget(self):
         entering = not self.widget_mode
@@ -1373,11 +1402,33 @@ class MainWindow(QMainWindow):
             self.restoreGeometry(self._normal_geometry)
         self.apply_theme()
         self.table.set_background_opacity(0 if entering else 100)
+        self.apply_widget_lock()
         self.apply_widget_opacity()
         self.show()
+        if entering:
+            self.clear_widget_focus()
         self.update_resize_handles()
         self._changing_mode = False
         self.save_window_geometry()
+
+    def clear_widget_focus(self):
+        focused = self.focusWidget()
+        if focused is not None:
+            focused.clearFocus()
+
+    def set_widget_locked(self, locked):
+        self.widget_locked = locked
+        self.window_settings.setValue("widget/locked", locked)
+        self.compact.set_locked(locked)
+        self.apply_widget_lock()
+        self.update_resize_handles()
+
+    def apply_widget_lock(self):
+        locked = self.widget_mode and self.widget_locked
+        if locked:
+            self._drag = self._resize = None
+        self.table.set_read_only(locked)
+        self.update_shortcuts()
 
     def set_widget_opacity(self, percent):
         self.window_settings.setValue("widget/opacity", percent)
@@ -1408,7 +1459,7 @@ class MainWindow(QMainWindow):
     def switch_layer(self):
         self._apply_widget_layer(pinned=self._prefer_pinned, embedded=not self.layer.attached)
 
-    def _apply_widget_layer(self, *, pinned, embedded):
+    def _apply_widget_layer(self, *, pinned, embedded, warn_on_failure=True):
         if not self.widget_mode:
             return False
         geometry = self.widget_screen_geometry()
@@ -1426,7 +1477,8 @@ class MainWindow(QMainWindow):
                 self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, self._prefer_pinned)
                 self.show()
                 self.setGeometry(geometry)
-            QMessageBox.warning(self, tr("main.desktop_layer"), str(error))
+            if warn_on_failure:
+                QMessageBox.warning(self, tr("main.desktop_layer"), str(error))
             return False
         finally:
             embedded_now = self.layer.attached
@@ -1444,14 +1496,13 @@ class MainWindow(QMainWindow):
         self.apply_native_theme()
 
     def show_from_tray(self):
-        if self.layer.attached:
-            self.toggle_widget()
         if self.isMinimized():
             self.showNormal()
         else:
             self.show()
-        self.raise_()
-        self.activateWindow()
+        if not self.layer.attached:
+            self.raise_()
+            self.activateWindow()
 
     def closeEvent(self, event):
         self.save_window_geometry()

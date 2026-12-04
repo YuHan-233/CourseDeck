@@ -160,7 +160,8 @@ def main():
         app.aboutToQuit.connect(tray.icon.hide)
         app.aboutToQuit.connect(window.save_window_geometry)
         app.aboutToQuit.connect(window.layer.detach)
-        window.show()
+        window.show_at_startup()
+        tray.update_labels()
         return app.exec()
     finally:
         server.close()

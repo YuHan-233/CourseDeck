@@ -5,7 +5,7 @@ from pathlib import Path
 from string import Formatter
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QTimer, Qt
 from PySide6.QtGui import QColor, QContextMenuEvent
@@ -13,6 +13,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QFileDialog, QFrame, QMenu, QStyle, QStyleOptionComboBox
 
 from i18n import _MESSAGES, set_language, tr
+from main import Tray
 from models import Course, Schedule, make_semester
 from storage import export_csv, load_schedule
 from ui.course_dialog import CourseDialog
@@ -65,11 +66,12 @@ class MainWindowTests(unittest.TestCase):
         term.courses.append(self.original)
         self.window = self.open_window(Schedule([term], term.id))
 
-    def open_window(self, schedule):
+    def open_window(self, schedule, *, show=True):
         window = MainWindow(schedule, self.path)
-        window.show()
-        self.app.processEvents()
         self.addCleanup(self.dispose_window, window)
+        if show:
+            window.show()
+            self.app.processEvents()
         return window
 
     def dispose_window(self, window):
@@ -545,6 +547,153 @@ class MainWindowTests(unittest.TestCase):
         self.assertTrue(restored.widget_auto_hide)
         self.assertTrue(restored.show_outside_week)
         self.assertEqual(restored.compact.slider.value(), 65)
+
+    def test_widget_lock_prevents_geometry_changes_and_only_applies_in_widget_mode(self):
+        window = self.window
+        window.toggle_widget()
+        controls = window.compact
+        geometry = window.widget_screen_geometry()
+        window.start_widget_resize(RIGHT, QPoint())
+        controls.lock.click()
+        self.assertTrue(window.widget_locked)
+        self.assertTrue(controls.lock.isChecked())
+        self.assertEqual(controls.lock.toolTip(), tr("widget.unlock"))
+        self.assertTrue(controls.grip.isHidden())
+        self.assertTrue(window.table.read_only)
+        self.assertFalse(window.new_course_shortcut.isEnabled())
+        self.assertTrue(all(handle.isHidden() for handle in window.resize_handles.values()))
+        window.resize_widget(QPoint(30, 0))
+        window.start_widget_resize(RIGHT, QPoint())
+        window.resize_widget(QPoint(30, 0))
+        point = controls.rect().center()
+        QTest.mousePress(controls, Qt.MouseButton.LeftButton, pos=point)
+        QTest.mouseMove(controls, point + QPoint(30, 0))
+        QTest.mouseRelease(controls, Qt.MouseButton.LeftButton, pos=point)
+        self.assertIsNone(window._drag)
+        self.assertEqual(window.widget_screen_geometry(), geometry)
+        controls.next.click()
+        self.assertEqual(window.week, 3)
+        self.assertTrue(window.table.read_only)
+
+        window.toggle_widget()
+        self.assertFalse(window.table.read_only)
+        self.assertTrue(window.new_course_shortcut.isEnabled())
+        window.hide()
+        restored = self.open_window(window.schedule)
+        restored.toggle_widget()
+        self.assertTrue(restored.compact.lock.isChecked())
+        self.assertTrue(restored.table.read_only)
+        restored.compact.lock.click()
+        self.assertFalse(restored.table.read_only)
+        self.assertFalse(restored.resize_handles[RIGHT | BOTTOM].isHidden())
+        self.assertFalse(restored.window_settings.value("widget/locked", type=bool))
+
+    def test_widget_menu_and_main_toolbar_share_view_preferences(self):
+        window = self.window
+        controls = window.compact
+        window.lunch_button.click()
+        window.weekend_button.click()
+        self.assertTrue(controls.lunch_action.isChecked())
+        self.assertTrue(controls.weekends_action.isChecked())
+        self.assertEqual(window.table._day_count, 5)
+
+        window.toggle_widget()
+        controls.lock.click()
+        controls.lunch_action.trigger()
+        controls.weekends_action.trigger()
+        self.assertFalse(window.lunch_collapsed)
+        self.assertFalse(window.table.lunch_collapsed)
+        self.assertFalse(window.hide_empty_weekends)
+        self.assertEqual(window.table._day_count, 7)
+        self.assertFalse(window.window_settings.value("view/lunchCollapsed", type=bool))
+        self.assertFalse(window.window_settings.value("view/hideEmptyWeekends", type=bool))
+        window.toggle_language()
+        self.assertEqual(controls.lunch_action.text(), "Fold Lunch")
+        self.assertEqual(controls.weekends_action.text(), "Hide Empty Weekends")
+        window.toggle_widget()
+        self.assertEqual(window.lunch_button.text(), tr("main.collapse_noon"))
+        self.assertFalse(window.weekend_button.isChecked())
+
+    def test_widget_starts_without_button_focus_and_keeps_tab_navigation(self):
+        window = self.window
+        window.activateWindow()
+        self.app.processEvents()
+        QTest.mouseClick(window.widget_button, Qt.MouseButton.LeftButton)
+        self.app.processEvents()
+        self.assertTrue(window.widget_mode)
+        self.assertIsNone(window.focusWidget())
+        QTest.keyClick(window, Qt.Key.Key_Tab)
+        self.assertIs(window.focusWidget(), window.compact.previous)
+
+    def test_startup_restores_widget_modes_and_tray_actions(self):
+        window = self.window
+        window.toggle_widget()
+        window.layer = Mock(attached=True)
+        window.save_window_geometry()
+        window.hide()
+
+        restored = self.open_window(window.schedule, show=False)
+        layer = Mock(attached=False)
+        layer.attach.side_effect = lambda hwnd: setattr(layer, "attached", True)
+        layer.detach.side_effect = lambda: setattr(layer, "attached", False)
+        restored.layer = layer
+        with patch("main.QSystemTrayIcon.isSystemTrayAvailable", return_value=False):
+            tray = Tray(self.app, restored)
+        self.addCleanup(tray.menu.deleteLater)
+        restored.show_at_startup()
+        tray.menu.aboutToShow.emit()
+        layer.attach.assert_called_once()
+        self.assertTrue(restored.compact.desktop_action.isChecked())
+        self.assertTrue(restored.window_settings.value("widget/embedded", type=bool))
+        self.assertEqual(tray.toggle_action.text(), tr("tray.hide"))
+        self.assertEqual(tray.mode_action.text(), tr("widget.return"))
+
+        tray.toggle_action.trigger()
+        tray.menu.aboutToShow.emit()
+        self.assertFalse(restored.isVisible())
+        self.assertEqual(tray.toggle_action.text(), tr("tray.show"))
+        tray.toggle_action.trigger()
+        self.assertTrue(restored.isVisible())
+        self.assertTrue(restored.widget_mode)
+        self.assertTrue(layer.attached)
+        layer.detach.assert_not_called()
+        tray.mode_action.trigger()
+        tray.menu.aboutToShow.emit()
+        layer.detach.assert_called_once()
+        self.assertFalse(restored.widget_mode)
+        self.assertEqual(tray.mode_action.text(), tr("tray.widget"))
+        restored.hide()
+        normal = self.open_window(window.schedule, show=False)
+        normal.show_at_startup()
+        self.assertTrue(normal.isVisible())
+        self.assertFalse(normal.widget_mode)
+
+    def test_startup_embedding_failure_falls_back_to_floating_without_warning(self):
+        window = self.window
+        window.toggle_widget()
+        window.set_widget_locked(True)
+        window.window_settings.setValue("widget/embedded", True)
+        window.window_settings.sync()
+        window.hide()
+        restored = self.open_window(window.schedule, show=False)
+        with (patch.object(restored.layer, "attach", side_effect=OSError("desktop unavailable")) as attach,
+              patch("ui.main_window.QMessageBox.warning") as warning):
+            restored.show_at_startup()
+        attach.assert_called_once()
+        warning.assert_not_called()
+        self.assertTrue(restored.isVisible())
+        self.assertTrue(restored.widget_mode)
+        self.assertTrue(restored.table.read_only)
+        self.assertTrue(restored.compact.pin.isChecked())
+        self.assertFalse(restored.compact.desktop_action.isChecked())
+        self.assertFalse(restored.window_settings.value("widget/embedded", type=bool))
+        restored.hide()
+        floating = self.open_window(window.schedule, show=False)
+        with patch.object(floating.layer, "attach") as attach:
+            floating.show_at_startup()
+        attach.assert_not_called()
+        self.assertTrue(floating.isVisible())
+        self.assertTrue(floating.widget_mode)
 
     def test_widget_opacity_clamps_and_persists_when_switching_modes(self):
         window = self.window

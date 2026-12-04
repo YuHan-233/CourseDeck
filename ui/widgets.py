@@ -141,6 +141,13 @@ def _draw_symbol(p, name, color):
     elif name == "pin":
         line(8, 4, 16, 4, 15, 9, 18.5, 13.5, 5.5, 13.5, 9, 9, 8, 4)
         line(12, 14, 12, 21)
+    elif name in ("lock", "unlock"):
+        box(5, 10, 14, 10)
+        shackle = QPainterPath(QPointF(8, 10 if name == "lock" else 7))
+        shackle.cubicTo(8, 2.5, 16, 2.5, 16, 7)
+        shackle.lineTo(16, 10)
+        p.drawPath(shackle)
+        line(12, 14, 12, 16)
     elif name == "close":
         line(6, 6, 18, 18)
         line(18, 6, 6, 18)

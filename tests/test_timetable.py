@@ -1,7 +1,7 @@
 import os
 import unittest
 from datetime import date, datetime
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt
 from PySide6.QtGui import QColor, QContextMenuEvent, QHelpEvent
@@ -73,6 +73,47 @@ class TimetableTests(unittest.TestCase):
         self.drag(self.cell_point(3, 2), self.cell_point(4, 3), None)
         self.assertEqual(clicks, [(1, 1)])
         self.assertEqual(ranges, [(1, 1, 3), (1, 5, 6)])
+
+    def test_read_only_blocks_edit_signals_and_retains_course_tooltips(self):
+        table = self.table
+        edit = Mock()
+        for signal in (table.courseClicked, table.courseMoveRequested, table.courseContextRequested,
+                       table.cellClicked, table.cellRangeSelected, table.cellContextRequested,
+                       table.lunchExpandRequested):
+            signal.connect(edit)
+        first = self.cell_point(1, 1)
+        QTest.mousePress(self.viewport, Qt.MouseButton.LeftButton, pos=first)
+        table.set_read_only(True)
+        QTest.mouseRelease(self.viewport, Qt.MouseButton.LeftButton, pos=self.cell_point(1, 3))
+        self.drag(first, self.cell_point(1, 3), None)
+        QTest.mouseClick(self.viewport, Qt.MouseButton.LeftButton, pos=first)
+        self.assertFalse(table._lunch_handle.isEnabled())
+
+        table.set_schedule(self.semester, 2, True, True)
+        card = table._cards[self.course.id]
+        point = card.rect().center()
+        global_point = card.mapToGlobal(point)
+        native_window = table.windowHandle()
+        QTest.mouseClick(card, Qt.MouseButton.LeftButton, pos=point)
+        QTest.mousePress(native_window, Qt.MouseButton.LeftButton, pos=card.mapTo(table, point))
+        self.move_pointer(self.viewport, self.cell_point(3, 4))
+        QTest.mouseRelease(native_window, Qt.MouseButton.LeftButton,
+                           pos=self.viewport.mapTo(table, self.cell_point(3, 4)))
+        for widget, position in ((card, point), (self.viewport, first)):
+            QApplication.sendEvent(widget, QContextMenuEvent(QContextMenuEvent.Reason.Mouse, position,
+                                                              widget.mapToGlobal(position)))
+        card.click()
+        edit.assert_not_called()
+        self.assertEqual(card.focusPolicy(), Qt.FocusPolicy.NoFocus)
+        with patch("ui.timetable.QToolTip.showText") as tooltip:
+            QApplication.sendEvent(card, QHelpEvent(QEvent.Type.ToolTip, point, global_point))
+            tooltip.assert_called_once_with(global_point, card.toolTip(), card, card.rect(), 20000)
+            self.assertIn("Room 2", tooltip.call_args.args[1])
+
+        table.set_read_only(False)
+        QTest.mouseClick(card, Qt.MouseButton.LeftButton, pos=point)
+        QTest.mouseClick(self.viewport, Qt.MouseButton.LeftButton, pos=first)
+        self.assertEqual([call.args for call in edit.call_args_list], [(self.course.id,), (1, 1)])
 
     def test_context_targets_card_or_blank_cell(self):
         items, cells = [], []
