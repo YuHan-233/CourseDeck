@@ -77,6 +77,9 @@ class Course:
             return False
         return self.parity == "all" or self.parity == ("odd" if week % 2 else "even")
 
+    def overlaps_periods(self, weekday: int, first: int, last: int) -> bool:
+        return self.weekday == weekday and self.start_period <= last and first <= self.end_period
+
 
 @dataclass
 class Semester:

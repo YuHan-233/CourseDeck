@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta
 from html import escape
 from math import ceil
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, QRect, QRectF, Qt, QTimer, QVariantAnimation, Signal
 from PySide6.QtGui import (
     QColor, QContextMenuEvent, QFont, QFontMetricsF, QPainter, QPainterPath, QPen, QTextLayout, QTextOption,
 )
@@ -140,7 +140,8 @@ class _CourseCard(QPushButton):
         self.course = course
         self.outside_week = outside_week
         self.active = False
-        self.flashing = False
+        self.flash_strength = 0.0
+        self.picked_up = False
         self._summary = course.teacher.strip() or next(
             (line.strip() for line in course.notes.splitlines() if line.strip()), "",
         )
@@ -187,8 +188,16 @@ class _CourseCard(QPushButton):
             self.setToolTip(_tooltip(self.course, active))
             self.update()
 
-    def set_flashing(self, flashing: bool):
-        self.flashing = flashing
+    @property
+    def flashing(self):
+        return self.flash_strength > 0
+
+    def set_flash_strength(self, strength):
+        self.flash_strength = strength
+        self.update()
+
+    def set_picked_up(self, picked_up):
+        self.picked_up = picked_up
         self.update()
 
     def _prepare_text(self, width: int):
@@ -237,6 +246,8 @@ class _CourseCard(QPushButton):
         self._prepare_text(self.width())
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self.picked_up:
+            p.setOpacity(0.45)
         c = colors()
         bg, accent = course_colors(self.course.color)
         ink = QColor(course_ink(self.course.color))
@@ -317,9 +328,7 @@ class _CourseCard(QPushButton):
         border = 2 if self.active or pressed else 1
         fill = _mix(background, accent, 0.13 if pressed else 0.07 if hovered else 0)
         if self.flashing:
-            rim = QColor(palette["accent"])
-            border = 3
-            fill = _mix(background, palette["accent"], 0.12)
+            fill = _mix(fill.name(), palette["accent"], 0.14 * self.flash_strength)
         interior = QPainterPath()
         interior.addRoundedRect(box.adjusted(border, border, -border, -border),
                                 CARD_RADIUS - border, CARD_RADIUS - border)
@@ -331,6 +340,12 @@ class _CourseCard(QPushButton):
         p.fillPath(outline, rim)
         p.fillPath(interior, fill)
         p.restore()
+        if self.flashing:
+            highlight = QColor(palette["accent"])
+            highlight.setAlphaF(0.85 * self.flash_strength)
+            p.setPen(QPen(highlight, 2.5))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(box.adjusted(1.5, 1.5, -1.5, -1.5), CARD_RADIUS - 1, CARD_RADIUS - 1)
 
 
 def _lanes(courses: list[Course]) -> dict[str, tuple[int, int]]:
@@ -374,15 +389,44 @@ class _MovePreview(QWidget):
         self.table = table
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.name = ""
+        self.conflicting = False
         self.hide()
 
+    def set_details(self, name, conflicting):
+        self.name = " ".join(name.splitlines())
+        self.conflicting = conflicting
+        self.update()
+
     def paintEvent(self, event):
-        target = self.table._move_target
-        if target is not None:
-            painter = QPainter(self)
-            visible = self.table.viewport().rect().translated(-self.pos())
-            self.table._draw_span_preview(painter, self.rect(), visible, target, dashed=True)
-            painter.end()
+        c = colors()
+        if self.conflicting:
+            background, edge = course_colors("coral_orange")
+            ink = course_ink("coral_orange")
+        else:
+            background, edge, ink = c["accent_soft"], c["accent"], c["text"]
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        fill = QColor(background)
+        fill.setAlphaF(0.93)
+        p.setBrush(fill)
+        p.setPen(QPen(QColor(edge), 2 if self.conflicting else 1.5, Qt.PenStyle.DashLine))
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 7, 7)
+        visible = self.rect().intersected(self.table.viewport().rect().translated(-self.pos())).adjusted(7, 2, -7, -2)
+        if visible.isEmpty():
+            return
+        p.setPen(QColor(ink))
+        p.setFont(_font(self, 12, QFont.Weight.DemiBold))
+        name = p.fontMetrics().elidedText(self.name, Qt.TextElideMode.ElideRight, visible.width())
+        if self.conflicting and visible.height() >= 30:
+            line = visible.height() // 2
+            p.drawText(visible.adjusted(0, 0, 0, -line), Qt.AlignmentFlag.AlignCenter, name)
+            p.setFont(_font(self, 10, QFont.Weight.DemiBold))
+            warning = p.fontMetrics().elidedText(tr("timetable.move_conflict"), Qt.TextElideMode.ElideRight,
+                                                visible.width())
+            p.drawText(visible.adjusted(0, line, 0, 0), Qt.AlignmentFlag.AlignCenter, warning)
+        else:
+            p.drawText(visible, Qt.AlignmentFlag.AlignCenter, name)
 
 
 def _minute_of_day(clock: str) -> int:
@@ -450,8 +494,10 @@ class Timetable(QAbstractScrollArea):
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.refresh_clock)
         self._timer.start(15000)
-        self._flash_timer = QTimer(self, singleShot=True, interval=1450)
-        self._flash_timer.timeout.connect(self._clear_flash)
+        self._flash_animation = QVariantAnimation(self, startValue=1.0, endValue=0.0, duration=1450)
+        self._flash_animation.setEasingCurve(QEasingCurve.Type.InOutSine)
+        self._flash_animation.valueChanged.connect(self._update_flash)
+        self._flash_animation.finished.connect(self._clear_flash)
         self._refresh_geometry()
         self.apply_theme()
         self.retranslate()
@@ -527,7 +573,6 @@ class Timetable(QAbstractScrollArea):
                      hide_empty_weekends=False, show_outside_week=False):
         self._clear_card_move()
         QToolTip.hideText()
-        self._flash_timer.stop()
         self._clear_flash()
         for button in self._cards.values():
             button.hide()
@@ -598,14 +643,18 @@ class Timetable(QAbstractScrollArea):
         self._ensure_card_visible(course_id)
         self._clear_flash()
         self._flashed_card_id = course_id
-        card.set_flashing(True)
-        self._flash_timer.start()
+        card.set_flash_strength(1.0)
+        self._flash_animation.start()
         return True
 
-    def _clear_flash(self):
+    def _update_flash(self, strength):
         card = self._cards.get(self._flashed_card_id)
         if card is not None:
-            card.set_flashing(False)
+            card.set_flash_strength(strength)
+
+    def _clear_flash(self):
+        self._flash_animation.stop()
+        self._update_flash(0.0)
         self._flashed_card_id = None
 
     def _refresh_geometry(self):
@@ -762,6 +811,7 @@ class Timetable(QAbstractScrollArea):
                     return False
                 card.setDown(False)
                 card.setCursor(Qt.CursorShape.ClosedHandCursor)
+                card.set_picked_up(True)
                 self._set_hover()
                 QToolTip.hideText()
                 self._move_timer.start()
@@ -802,9 +852,12 @@ class Timetable(QAbstractScrollArea):
             return
         rect = self._span_preview_rect(*self._move_target)
         rect.translate(-self.horizontalScrollBar().value(), -self.verticalScrollBar().value())
+        course = self._move_card.course
+        conflicting = any(card is not self._move_card and not card.outside_week
+                          and card.course.overlaps_periods(*self._move_target) for card in self._cards.values())
+        self._move_preview.set_details(course.name, conflicting)
         self._move_preview.setGeometry(rect)
         self._move_preview.show()
-        self._move_preview.update()
 
     def _scroll_card_move(self):
         if self._move_position is None:
@@ -826,6 +879,7 @@ class Timetable(QAbstractScrollArea):
         self._move_timer.stop()
         if self._move_card is not None and self._move_position is not None:
             self._move_card.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._move_card.set_picked_up(False)
         self._move_card = self._move_origin = None
         self._move_offset = 0
         self._move_position = self._move_target = None
@@ -877,6 +931,13 @@ class Timetable(QAbstractScrollArea):
     def _empty_cell_at(self, point):
         cell = self._cell_at(point)
         return cell if cell not in self._occupied_cells else None
+
+    def cell_has_course(self, weekday, period):
+        return (weekday, period) in self._occupied_cells
+
+    def outside_week_courses_at(self, weekday, period):
+        return [card.course for card in self._cards.values()
+                if card.outside_week and card.course.overlaps_periods(weekday, period, period)]
 
     def _lunch_at(self, point: QPoint):
         y = point.y() + self.verticalScrollBar().value()
@@ -954,8 +1015,8 @@ class Timetable(QAbstractScrollArea):
         super().mouseMoveEvent(event)
 
     def contextMenuEvent(self, event):
-        cell = None if self.read_only else self._empty_cell_at(event.pos())
-        if cell is not None:
+        cell = None if self.read_only else self._cell_at(event.pos())
+        if cell is not None and (not self.cell_has_course(*cell) or self.outside_week_courses_at(*cell)):
             self.cellContextRequested.emit(*cell, event.globalPos())
             event.accept()
             return
@@ -1047,16 +1108,15 @@ class Timetable(QAbstractScrollArea):
         width = self._day_edges[day] - self._day_edges[day - 1]
         return QRect(self._day_edges[day - 1], top, width, bottom - top).adjusted(3, 3, -3, -3)
 
-    def _draw_span_preview(self, p, box, visible, target, *, dashed=False):
+    def _draw_span_preview(self, p, box, visible, target):
         c = colors()
         _, first, last = target
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         edge = QColor(c["accent"])
-        edge.setAlphaF(0.95 if dashed else 0.5)
+        edge.setAlphaF(0.5)
         fill = QColor(c["accent"])
-        fill.setAlphaF(0.28 if dashed else 0.13)
-        style = Qt.PenStyle.DashLine if dashed else Qt.PenStyle.SolidLine
-        p.setPen(QPen(edge, 1.2, style))
+        fill.setAlphaF(0.13)
+        p.setPen(QPen(edge, 1.2))
         p.setBrush(fill)
         p.drawRoundedRect(QRectF(box).adjusted(0.6, 0.6, -0.6, -0.6), 7, 7)
         label_box = box.adjusted(4, 0, -4, 0).intersected(visible)

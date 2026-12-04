@@ -136,6 +136,7 @@ class TimetableTests(unittest.TestCase):
         self.assertEqual(cells, [(1, 1, blank_position)])
 
     def test_card_drag_preserves_span_and_suppresses_the_edit_click(self):
+        self.addCleanup(apply_application_theme, self.app, "light")
         moves, clicks = [], []
         self.table.courseMoveRequested.connect(lambda *args: moves.append(args))
         self.table.courseClicked.connect(clicks.append)
@@ -158,13 +159,29 @@ class TimetableTests(unittest.TestCase):
         target = self.cell_point(1, 3)
         press_and_move(start, target)
         self.assertEqual(self.table._move_target, (1, 3, 5))
-        self.assertTrue(self.table._move_preview.isVisible())
-        self.assertEqual(self.table._move_preview.geometry(), self.table._span_preview_rect(1, 3, 5))
-        self.table.grab()
+        preview = self.table._move_preview
+        card = self.table._cards[self.course.id]
+        self.assertTrue(card.picked_up)
+        self.assertTrue(preview.isVisible())
+        self.assertEqual(preview.geometry(), self.table._span_preview_rect(1, 3, 5))
+        self.assertEqual(preview.name, self.course.name)
+        self.assertTrue(preview.conflicting)
+        self.move_pointer(self.viewport, self.cell_point(3, 3))
+        self.assertFalse(preview.conflicting)
+        self.move_pointer(self.viewport, target)
+        self.assertTrue(preview.conflicting)
+        for theme in ("light", "dark", "system"):
+            apply_application_theme(self.app, theme)
+            self.table.apply_theme()
+            image = preview.grab().toImage()
+            pixel = image.pixelColor(round(6 * image.devicePixelRatio()), round(12 * image.devicePixelRatio()))
+            expected = QColor(course_colors("coral_orange")[0])
+            self.assertTrue(all(abs(a - b) <= 12 for a, b in zip(pixel.getRgb()[:3], expected.getRgb()[:3])))
         release(target)
         self.assertEqual(moves, [(self.course.id, 1, 3, 5)])
         self.assertEqual(clicks, [self.course.id])
-        self.assertFalse(self.table._move_preview.isVisible())
+        self.assertFalse(card.picked_up)
+        self.assertFalse(preview.isVisible())
 
         invalid = QPoint(self.cell_point(3, 5).x(), self.table._lunch_top + self.table._lunch_height // 2)
         press_and_move(start, invalid)
@@ -172,6 +189,24 @@ class TimetableTests(unittest.TestCase):
         release(invalid)
         self.assertEqual(len(moves), 1)
         self.assertEqual(len(clicks), 1)
+
+    def test_move_conflicts_ignore_the_source_and_off_week_courses(self):
+        table = self.table
+        self.semester.courses.append(Course(name="Next week", weekday=3, start_period=1, end_period=3,
+                                            start_week=2, end_week=2))
+        table.set_schedule(self.semester, 1, True, True, show_outside_week=True)
+        card = table._cards[self.course.id]
+        start = self.cell_point(2, 1)
+        handle = table.windowHandle()
+        QTest.mousePress(handle, Qt.MouseButton.LeftButton, pos=self.viewport.mapTo(table, start))
+        for day in (3, 2):
+            self.move_pointer(self.viewport, self.cell_point(day, 1))
+            self.assertTrue(table._move_preview.isVisible())
+            self.assertFalse(table._move_preview.conflicting)
+        QTest.keyClick(card, Qt.Key.Key_Escape)
+        QTest.mouseRelease(handle, Qt.MouseButton.LeftButton, pos=self.viewport.mapTo(table, start))
+        self.assertFalse(card.picked_up)
+        self.assertFalse(table._move_preview.isVisible())
 
     def test_card_drag_keeps_the_grabbed_period_and_clamps_to_first_and_last_rows(self):
         moves = []
@@ -445,7 +480,11 @@ class TimetableTests(unittest.TestCase):
         self.assertGreater(self.table.verticalScrollBar().value(), 0)
         self.assertTrue(self.viewport.rect().contains(late_card.geometry()))
         self.assertTrue(late_card.flashing)
-        QTest.qWait(self.table._flash_timer.interval() + 150)
+        animation = self.table._flash_animation
+        animation.setCurrentTime(animation.duration() // 2)
+        self.assertGreater(late_card.flash_strength, 0.0)
+        self.assertLess(late_card.flash_strength, 1.0)
+        animation.setCurrentTime(animation.duration())
         self.assertFalse(late_card.flashing)
 
 

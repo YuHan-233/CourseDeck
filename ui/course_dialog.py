@@ -80,7 +80,7 @@ class _EditorDialog(QDialog):
                 background: {palette['surface']}; color: {palette['text']};
             }}
             QLabel#editorTitle {{ color: {palette['text']}; font-size: 23px; font-weight: 700; }}
-            QLabel#editorHint {{ color: {palette['hint']}; font-size: 12px; }}
+            QLabel#editorHint, QLabel#periodSummary {{ color: {palette['hint']}; font-size: 12px; }}
             QLabel#fieldCaption {{ color: {palette['text']}; font-size: 12px; font-weight: 600; }}
             QLabel#formError {{ color: {palette['danger']}; font-size: 12px; }}
             QLabel#formWarning {{
@@ -102,6 +102,12 @@ class _EditorDialog(QDialog):
                 border: 1px solid {palette['divider']}; border-radius: 12px; padding: 4px 9px;
             }}
             QPushButton#weekPreset:hover {{
+                background: {palette['accent_soft']}; color: {palette['accent']};
+            }}
+            QPushButton#weekPreset:checked, QPushButton#weekPreset:focus {{
+                border-color: {palette['accent']};
+            }}
+            QPushButton#weekPreset:checked {{
                 background: {palette['accent_soft']}; color: {palette['accent']};
             }}
             QPushButton#kindTab {{
@@ -252,6 +258,7 @@ class CourseDialog(_EditorDialog):
         self.original = course
         self.result_course = None
         self.copy_course = None
+        self.body.setSpacing(9)
         self.kind_group = QButtonGroup(self)
         tabs = QHBoxLayout()
         tabs.setSpacing(6)
@@ -289,7 +296,7 @@ class CourseDialog(_EditorDialog):
 
         timing = QGridLayout()
         timing.setHorizontalSpacing(10)
-        timing.setVerticalSpacing(11)
+        timing.setVerticalSpacing(5)
         self.day_edit = QComboBox()
         self.day_edit.addItems([""] * 7)
         self.day_edit.setCurrentIndex((source.weekday if source else weekday) - 1)
@@ -307,8 +314,12 @@ class CourseDialog(_EditorDialog):
             ("weekday", self.day_edit), ("start_period", self.start_edit), ("end_period", self.end_edit),
             ("start_week", self.first_week), ("end_week", self.last_week), ("repeat", self.parity_edit),
         )):
-            timing.addWidget(_Field(f"course.{caption}", control), col // 3, col % 3)
+            timing.addWidget(_Field(f"course.{caption}", control), 0 if col < 3 else 2, col % 3)
             timing.setColumnStretch(col % 3, 1)
+        self.period_summary = QLabel()
+        self.period_summary.setObjectName("periodSummary")
+        self.period_summary.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        timing.addWidget(self.period_summary, 1, 0, 1, 3)
         self.body.addLayout(timing)
         self.start_edit.valueChanged.connect(lambda val: self.end_edit.setValue(max(val, self.end_edit.value())))
         self.end_edit.valueChanged.connect(lambda val: self.start_edit.setValue(min(val, self.start_edit.value())))
@@ -319,14 +330,16 @@ class CourseDialog(_EditorDialog):
         week_presets.setSpacing(6)
         self.week_buttons = {}
         half = (semester.weeks + 1) // 2
-        for name, bounds in {
+        self.week_bounds = {
             "full": (1, semester.weeks), "first": (1, half),
             "last": (min(half + 1, semester.weeks), semester.weeks),
             "current": (self.week, self.week),
-        }.items():
+        }
+        for name, bounds in self.week_bounds.items():
             button = QPushButton()
             button.setObjectName("weekPreset")
             button.setAutoDefault(False)
+            button.setCheckable(True)
             button.clicked.connect(lambda checked, bounds=bounds: self._set_weeks(*bounds))
             self.week_buttons[name] = button
             week_presets.addWidget(button)
@@ -339,10 +352,15 @@ class CourseDialog(_EditorDialog):
         self.body.addWidget(self.conflicts)
         self.day_edit.currentIndexChanged.connect(self._show_date)
         self.day_edit.currentIndexChanged.connect(self._show_conflicts)
-        self.parity_edit.currentIndexChanged.connect(self._show_conflicts)
+        self.parity_edit.currentIndexChanged.connect(self._refresh_week_presets)
         for control in (self.start_edit, self.end_edit, self.first_week, self.last_week):
             control.setKeyboardTracking(True)
             control.valueChanged.connect(self._show_conflicts)
+        for control in (self.start_edit, self.end_edit):
+            control.valueChanged.connect(self._show_period_summary)
+        for control in (self.first_week, self.last_week):
+            control.valueChanged.connect(self._refresh_week_presets)
+        self.parity_edit.currentIndexChanged.connect(self._show_conflicts)
 
         swatches = QWidget()
         swatch_row = QHBoxLayout(swatches)
@@ -414,6 +432,8 @@ class CourseDialog(_EditorDialog):
             self.copy.setAccessibleName(self.copy.text())
         self._update_kind()
         self._show_date()
+        self._show_period_summary()
+        self._refresh_week_presets()
         self._show_conflicts()
 
     @staticmethod
@@ -436,6 +456,19 @@ class CourseDialog(_EditorDialog):
         self.first_week.setValue(first)
         self.last_week.setValue(last)
         self.parity_edit.setCurrentIndex(self.parity_edit.findData("all"))
+        self._refresh_week_presets()
+
+    def _refresh_week_presets(self):
+        current = (self.first_week.value(), self.last_week.value())
+        every_week = self.parity_edit.currentData() == "all"
+        for name, button in self.week_buttons.items():
+            button.setChecked(every_week and self.week_bounds[name] == current)
+
+    def _show_period_summary(self):
+        first, last = self.start_edit.value(), self.end_edit.value()
+        self.period_summary.setText(tr("course.period_summary.one" if first == last else "course.period_summary",
+                                       start=self.semester.periods[first - 1].start,
+                                       end=self.semester.periods[last - 1].end, count=last - first + 1))
 
     def _show_conflicts(self):
         start, end = self.start_edit.value(), self.end_edit.value()
@@ -444,9 +477,8 @@ class CourseDialog(_EditorDialog):
                  if parity == "all" or parity == ("odd" if week % 2 else "even")]
         matches = [
             item for item in self.semester.courses
-            if item.weekday == self.day_edit.currentIndex() + 1
-            and (self.original is None or item.id != self.original.id)
-            and max(start, item.start_period) <= min(end, item.end_period)
+            if (self.original is None or item.id != self.original.id)
+            and item.overlaps_periods(self.day_edit.currentIndex() + 1, start, end)
             and any(item.occurs(week) for week in weeks)
         ]
         labels = [tr("course.conflict_item.one" if item.start_period == item.end_period else "course.conflict_item",

@@ -65,7 +65,9 @@ class Toast(QFrame):
         self.raise_()
         self._position()
         self._animate_to(1.0)
-        self._timer.start()
+        self._timer.stop()
+        if not self.underMouse():
+            self._timer.start()
 
     def update_message(self, text, action_text=""):
         self.message.setText(text)
@@ -102,14 +104,32 @@ class Toast(QFrame):
 
     def _finish(self):
         if self._fading_out:
-            self.hide()
-            self._action = None
+            self.clear()
+
+    def clear(self):
+        self._timer.stop()
+        self._fade.stop()
+        self._fading_out = False
+        self._action = None
+        self.hide()
 
     def _invoke_action(self):
         action = self._action
-        self._dismiss()
         if action is not None:
+            self.clear()
             action()
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self._timer.stop()
+        if self._fading_out:
+            self._fading_out = False
+            self._animate_to(1.0)
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        if self.isVisible() and not self._fading_out:
+            self._timer.start()
 
     def eventFilter(self, watched, event):
         if watched is self.parentWidget() and self.isVisible() and event.type() == QEvent.Type.Resize:

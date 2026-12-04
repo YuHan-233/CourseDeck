@@ -7,18 +7,19 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QTimer, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QTime, QTimer, Qt
 from PySide6.QtGui import QColor, QContextMenuEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QFileDialog, QFrame, QMenu, QStyle, QStyleOptionComboBox
 
 from i18n import _MESSAGES, set_language, tr
 from main import Tray
-from models import Course, Schedule, make_semester
+from models import Course, Schedule, default_periods, make_semester
 from storage import export_csv, load_schedule
 from ui.course_dialog import CourseDialog
 from ui.desktop import set_frost
-from ui.main_window import LEFT, RIGHT, TOP, BOTTOM, MainWindow
+from ui.main_window import LEFT, RIGHT, TOP, BOTTOM, MainWindow, RECORD_KIND_ROLE
+from ui.settings_dialog import PeriodsDialog, SemesterDialog
 from ui.theme import apply_light_theme, colors, is_dark
 
 
@@ -94,13 +95,13 @@ class MainWindowTests(unittest.TestCase):
         self.assertIsInstance(menu, QMenu)
         return menu
 
-    def drive_editor(self, action, check):
+    def drive_editor(self, action, check, dialog_type=CourseDialog):
         seen = []
 
         def inspect():
             dialog = QApplication.activeModalWidget()
             try:
-                self.assertIsInstance(dialog, CourseDialog)
+                self.assertIsInstance(dialog, dialog_type)
                 check(dialog)
                 seen.append(True)
             except Exception as error:
@@ -373,7 +374,12 @@ class MainWindowTests(unittest.TestCase):
         self.assertEqual((course.id, course.weekday, course.start_period, course.end_period),
                          (self.original.id, 3, 4, 5))
         self.assertEqual(window.toast.message.text(), tr("toast.course_moved", name=course.name))
+        self.assertEqual(window.toast.action_button.text(), tr("toast.undo"))
+        window.toast.action_button.click()
+        self.assertEqual(load_schedule(self.path).active.courses, [self.original])
         table.setFocus()
+        QTest.keyClick(table, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+        self.assertEqual(load_schedule(self.path).active.courses, [course])
         QTest.keyClick(table, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
         self.assertEqual(load_schedule(self.path).active.courses, [self.original])
         QTest.keyClick(table, Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier)
@@ -436,7 +442,11 @@ class MainWindowTests(unittest.TestCase):
             return [course.name for course in load_schedule(self.path).active.courses]
 
         for expected in ([], ["Edited"], ["Created"], []):
-            window.undo_course_change()
+            if window.toast.action_button.isVisible():
+                self.assertEqual(window.toast.action_button.text(), tr("toast.undo"))
+                window.toast.action_button.click()
+            else:
+                window.undo_course_change()
             self.assertEqual(saved_names(), [self.original.name, *expected])
         for expected in (["Created"], ["Edited"], [], ["Imported"]):
             window.redo_course_change()
@@ -482,8 +492,17 @@ class MainWindowTests(unittest.TestCase):
             self.assertEqual([table.item(i, 0).text() for i in range(2)], ["Session 2", "Session 10"])
         menu = self.context_menu(table.viewport(), table.visualItemRect(table.item(0, 0)).center())
         self.assertEqual([action.text() for action in menu.actions() if not action.isSeparator()],
-                         [tr("main.context.edit"), tr("main.context.copy"), tr("editor.delete")])
+                         [tr("main.context.edit"), tr("main.context.copy"), tr("main.context.locate"), tr("editor.delete")])
         menu.close()
+        table.setFocus()
+        table.setCurrentCell(0, 1)
+        QTest.keyClick(table, Qt.Key.Key_Right)
+        self.assertEqual(window.pages.currentIndex(), 1)
+        self.assertEqual(window.week, 2)
+        self.assertEqual(table.currentColumn(), 2)
+        QTest.keyClick(table, Qt.Key.Key_Left)
+        self.assertEqual(table.currentColumn(), 1)
+        self.assertEqual(window.pages.currentIndex(), 1)
         window.search.setText("Lab 10")
         self.assertEqual(table.rowCount(), 1)
         self.assertEqual(table.item(0, 0).text(), "Session 10")
@@ -501,6 +520,143 @@ class MainWindowTests(unittest.TestCase):
         window.set_week(3)
         QTest.keyClick(window.table, Qt.Key.Key_T)
         self.assertEqual(window.week, 2)
+
+    def test_off_week_context_and_records_locate_an_actual_teaching_week(self):
+        window = self.window
+        course = Course(name="Planning & Design", weekday=4, start_period=1, end_period=2,
+                        start_week=1, end_week=5, parity="odd")
+        window.semester.courses.append(course)
+        window.refresh()
+        window.toggle_outside_week(True)
+        self.app.processEvents()
+        viewport = window.table.viewport()
+        position = self.cell_point(4, 1)
+        menu = self.context_menu(viewport, position)
+        names = [action.text() for action in menu.actions()]
+        edit = tr("main.context.edit_named", name="Planning && Design")
+        jump = tr("main.context.jump_to_week", name="Planning && Design")
+        self.assertIn(tr("course.title.new.course"), names)
+        self.assertIn(edit, names)
+        self.assertIn(jump, names)
+        self.drive_editor(lambda: QTest.mouseClick(menu, Qt.MouseButton.LeftButton,
+                                                  pos=menu.actionGeometry(menu.actions()[names.index(edit)]).center()),
+                          lambda dialog: self.assertEqual(dialog.name_edit.text(), course.name))
+
+        menu = self.context_menu(viewport, position)
+        next(action for action in menu.actions() if action.text() == jump).trigger()
+        menu.close()
+        self.assertEqual(window.week, 3)
+        self.assertTrue(window.table._cards[course.id].flashing)
+
+        window.set_week(7)
+        window.select_page(1)
+        self.app.processEvents()
+        table = window.records
+        item = table.findItems(course.name, Qt.MatchFlag.MatchExactly)[0]
+        menu = self.context_menu(table.viewport(), table.visualItemRect(item).center())
+        next(action for action in menu.actions() if action.text() == tr("main.context.locate")).trigger()
+        menu.close()
+        self.assertEqual(window.week, 5)
+        self.assertEqual(window.pages.currentIndex(), 0)
+        self.assertTrue(window.table._cards[course.id].flashing)
+
+    def test_list_empty_states_batch_delete_and_undo(self):
+        window = self.window
+        window.semester.courses.append(Course(name="Lab event", weekday=4, kind="event"))
+        window.refresh()
+        window.select_page(1)
+        self.app.processEvents()
+        self.assertFalse(window.search_icon.icon().isNull())
+        window.type_filter.setCurrentIndex(window.type_filter.findData("event"))
+        window.day_filter.setCurrentIndex(window.day_filter.findData(4))
+        window.search.setText("no matches")
+        self.assertTrue(window.record_empty.isVisible())
+        self.assertEqual(window.record_empty_button.text(), tr("main.list.clear_filters"))
+        window.record_empty_button.click()
+        self.assertEqual(window.search.text(), "")
+        self.assertIsNone(window.type_filter.currentData())
+        self.assertIsNone(window.day_filter.currentData())
+        table = window.records
+        self.assertEqual({table.item(i, 5).data(RECORD_KIND_ROLE) for i in range(2)}, {"course", "event"})
+        for index, mods in ((0, Qt.KeyboardModifier.NoModifier), (1, Qt.KeyboardModifier.ControlModifier)):
+            QTest.mouseClick(table.viewport(), Qt.MouseButton.LeftButton, mods,
+                             pos=table.visualItemRect(table.item(index, 0)).center())
+        self.assertEqual(len(window.selected_record_ids()), 2)
+        window.set_theme_mode("dark")
+        self.assertEqual(len(window.selected_record_ids()), 2)
+        point = table.visualItemRect(table.item(0, 0)).center()
+        QTest.mouseClick(table.viewport(), Qt.MouseButton.RightButton, pos=point)
+        menu = QApplication.activePopupWidget() or self.context_menu(table.viewport(), point)
+        remove = next(action for action in menu.actions() if action.text() == tr("main.context.delete_selected", count=2))
+        with patch("ui.main_window.confirm_removal", return_value=True) as confirm:
+            QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(remove).center())
+        confirm.assert_called_once()
+        self.assertEqual(load_schedule(self.path).active.courses, [])
+        self.assertEqual(len(window._undo), 1)
+        self.assertEqual(window.toast.message.text(), tr("toast.courses_deleted", count=2))
+        self.assertTrue(window.record_empty.isVisible())
+        self.assertEqual(window.record_empty_button.text(), tr("main.new_course"))
+        self.drive_editor(window.record_empty_button.click, lambda dialog: self.assertEqual(dialog.name_edit.text(), ""))
+        window.toggle_language()
+        self.assertEqual(window.toast.action_button.text(), "Undo")
+        window.toast.action_button.click()
+        self.assertEqual(len(load_schedule(self.path).active.courses), 2)
+        self.assertTrue(table.isVisible())
+
+    def test_editor_delete_and_csv_batch_import_offer_undo(self):
+        window = self.window
+        with patch("ui.course_dialog.confirm_removal", return_value=True):
+            self.drive_editor(lambda: window.edit_course(self.original.id), lambda dialog: dialog.delete.click())
+        self.assertEqual(window.toast.message.text(), tr("toast.course_deleted", name=self.original.name))
+        window.toast.action_button.click()
+        self.assertEqual(load_schedule(self.path).active.courses, [self.original])
+
+        source = make_semester("CSV", window.semester.monday, window.semester.weeks)
+        source.courses.extend([Course(name="First import"), Course(name="Second import")])
+        csv = self.path.with_name("courses.csv")
+        export_csv(source, csv)
+        with patch.object(QFileDialog, "getOpenFileName", return_value=(str(csv), "")):
+            window.file_action("import")
+        self.assertEqual(window.toast.message.text(), tr("main.import_added", count=2))
+        window.toast.action_button.click()
+        self.assertEqual(load_schedule(self.path).active.courses, [self.original])
+        window.move_course(self.original.id, 3, 1, 2)
+        window.recolor_course(self.original.id, "lavender")
+        self.assertFalse(window.toast.isVisible())
+
+    def test_saved_periods_and_lunch_can_be_inherited_by_a_new_term(self):
+        window = self.window
+        original_id = window.semester.id
+
+        def change_periods(dialog):
+            dialog._time(0, 1).setTime(QTime(7, 40))
+            dialog.lunch_edit.setValue(4)
+            dialog.lunch_rows_edit.setValue(3)
+            dialog.save.click()
+
+        self.drive_editor(window.edit_periods, change_periods, PeriodsDialog)
+        original = load_schedule(self.path).active
+        self.assertEqual((original.periods[0].start, original.lunch_after, original.lunch_rows), ("07:40", 4, 3))
+        self.assertEqual(window.table._lunch_height, 3 * 17)
+
+        def create_with_periods(dialog):
+            self.assertTrue(dialog.inherit_periods.isChecked())
+            dialog.name_edit.setText("Inherited periods")
+            dialog.save.click()
+
+        self.drive_editor(lambda: window.term_dialog(True), create_with_periods, SemesterDialog)
+        copied = load_schedule(self.path).active
+        self.assertNotEqual(copied.id, original_id)
+        self.assertEqual((copied.periods, copied.lunch_after, copied.lunch_rows), (original.periods, 4, 3))
+        self.assertEqual(copied.courses, [])
+
+        def create_with_defaults(dialog):
+            dialog.inherit_periods.click()
+            dialog.name_edit.setText("Default periods")
+            dialog.save.click()
+
+        self.drive_editor(lambda: window.term_dialog(True), create_with_defaults, SemesterDialog)
+        self.assertEqual(load_schedule(self.path).active.periods, default_periods())
 
     def test_exports_and_out_of_term_messages_use_translated_nonmodal_toast(self):
         window = self.window

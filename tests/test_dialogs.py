@@ -41,15 +41,19 @@ class DialogTests(unittest.TestCase):
     def test_conflicts_follow_periods_weeks_parity_and_day(self):
         dialog = self.open_dialog(CourseDialog(self.semester, 3, weekday=2, period=2, end_period=4))
         self.assertEqual((dialog.start_edit.value(), dialog.end_edit.value()), (2, 4))
+        self.assertEqual(dialog.period_summary.text(), "08:55 – 11:40 · 共 3 节")
+        self.assertTrue(dialog.week_buttons["full"].isChecked())
         self.assertIn(self.course.name, dialog.conflicts.text())
         self.assertIn(self.event.name, dialog.conflicts.text())
 
         dialog.parity_edit.setCurrentIndex(dialog.parity_edit.findData("even"))
+        self.assertFalse(any(button.isChecked() for button in dialog.week_buttons.values()))
         self.assertNotIn(self.course.name, dialog.conflicts.text())
         self.assertIn(self.event.name, dialog.conflicts.text())
         dialog.week_buttons["current"].click()
         self.assertEqual((dialog.first_week.value(), dialog.last_week.value()), (3, 3))
         self.assertEqual(dialog.parity_edit.currentData(), "all")
+        self.assertTrue(dialog.week_buttons["current"].isChecked())
         self.assertIn(self.course.name, dialog.conflicts.text())
         self.assertNotIn(self.event.name, dialog.conflicts.text())
 
@@ -60,6 +64,7 @@ class DialogTests(unittest.TestCase):
         period_text.selectAll()
         QTest.keyClicks(period_text, "5")
         self.assertEqual(dialog.start_edit.value(), 5)
+        self.assertEqual(dialog.period_summary.text(), "11:50 – 12:35 · 共 1 节")
         self.assertTrue(dialog.conflicts.isHidden())
 
         dialog.start_edit.setValue(2)
@@ -70,7 +75,7 @@ class DialogTests(unittest.TestCase):
         self.assertEqual(dialog.result_course.name, "New lecture")
 
     def test_new_course_with_conflict_warning_uses_available_height(self):
-        apply_application_theme(self.app, "light")
+        self.addCleanup(apply_application_theme, self.app, "light")
         area = self.app.primaryScreen().availableGeometry()
         available_height = max(240, area.height() - 68)
         self.semester.courses = [
@@ -78,15 +83,17 @@ class DialogTests(unittest.TestCase):
                    start_period=number, end_period=number, end_week=5)
             for number in (2, 3)
         ]
-        for language in ("zh_CN", "en_US"):
-            with self.subTest(language=language):
-                set_language(language)
-                dialog = self.open_dialog(CourseDialog(self.semester, 3, weekday=2, period=2, end_period=3))
-                self.assertTrue(dialog.conflicts.isVisible())
-                self.assertEqual(dialog.height(), min(710, available_height))
-                if available_height >= 710 and area.width() >= 542:
-                    self.assertEqual(dialog.scroll.verticalScrollBar().maximum(), 0)
-                dialog.close()
+        for theme in ("light", "dark", "system"):
+            apply_application_theme(self.app, theme)
+            for language in ("zh_CN", "en_US"):
+                with self.subTest(theme=theme, language=language):
+                    set_language(language)
+                    dialog = self.open_dialog(CourseDialog(self.semester, 3, weekday=2, period=2, end_period=3))
+                    self.assertTrue(dialog.conflicts.isVisible())
+                    self.assertEqual(dialog.height(), min(710, available_height))
+                    if available_height >= 710 and area.width() >= 542:
+                        self.assertEqual(dialog.scroll.verticalScrollBar().maximum(), 0)
+                    dialog.close()
 
     def test_smart_color_completion_type_and_language_refresh(self):
         dialog = self.open_dialog(CourseDialog(self.semester, 3))
@@ -111,6 +118,7 @@ class DialogTests(unittest.TestCase):
         for shortcut, bounds in (("first", (1, 3)), ("last", (4, 5)), ("full", (1, 5))):
             note.week_buttons[shortcut].click()
             self.assertEqual((note.first_week.value(), note.last_week.value()), bounds)
+            self.assertEqual([name for name, button in note.week_buttons.items() if button.isChecked()], [shortcut])
 
         for language, shortcut, day in (("zh_CN", "仅本周", "星期一"), ("en_US", "This Week", "Monday")):
             set_language(language)
@@ -118,6 +126,8 @@ class DialogTests(unittest.TestCase):
             self.assertEqual(note.week_buttons["current"].text(), shortcut)
             self.assertEqual(note.day_edit.currentText(), day)
             self.assertEqual(note.teacher_edit.accessibleName(), tr("course.teacher"))
+            self.assertEqual(note.period_summary.text(), tr("course.period_summary.one", start="08:00", end="08:45",
+                                                           count=1))
 
     def test_copy_seeds_a_new_record_without_editing_the_source(self):
         dialog = self.open_dialog(CourseDialog(self.semester, 3, course=self.course))
@@ -142,6 +152,9 @@ class DialogTests(unittest.TestCase):
 
     def test_clicking_period_editor_tracks_rows_after_insert_and_remove(self):
         dialog = self.open_dialog(PeriodsDialog(self.semester))
+        self.assertEqual(dialog.table.currentRow(), 0)
+        self.assertEqual(dialog.table.verticalScrollBar().value(), 0)
+        self.assertGreaterEqual(dialog._time(0, 1).height(), dialog._time(0, 1).sizeHint().height())
         dialog.table.scrollToItem(dialog.table.item(5, 0))
         self.app.processEvents()
         row_editor = dialog._time(5, 1).lineEdit()
@@ -163,6 +176,24 @@ class DialogTests(unittest.TestCase):
         dialog.delete_button.click()
         self.assertEqual(dialog.table.rowCount(), len(self.semester.periods))
         self.assertEqual(dialog.table.item(6, 0).data(Qt.ItemDataRole.UserRole), 7)
+
+    def test_period_dialog_can_hide_lunch_and_reenable_its_display_rows(self):
+        dialog = self.open_dialog(PeriodsDialog(self.semester))
+        self.assertTrue(dialog.show_lunch.isChecked())
+        self.assertEqual(dialog.lunch_rows_edit.value(), self.semester.lunch_rows)
+        dialog.show_lunch.click()
+        self.assertFalse(dialog.lunch_rows_edit.isEnabled())
+        self.assertFalse(dialog.lunch_edit.isEnabled())
+        dialog.save.click()
+        self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+        self.assertEqual(dialog.lunch_rows_value, 0)
+        self.semester.lunch_rows = dialog.lunch_rows_value
+        restored = self.open_dialog(PeriodsDialog(self.semester))
+        self.assertFalse(restored.show_lunch.isChecked())
+        restored.show_lunch.click()
+        restored.lunch_rows_edit.setValue(4)
+        restored.save.click()
+        self.assertEqual(restored.lunch_rows_value, 4)
 
     def test_monday_alignment_on_calendar_selection_and_save(self):
         dialog = self.open_dialog(SemesterDialog(self.semester))

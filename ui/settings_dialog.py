@@ -5,7 +5,7 @@ from datetime import date, timedelta
 
 from PySide6.QtCore import QDate, QEvent, QLocale, QPersistentModelIndex, Qt, QTime
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDateEdit, QGridLayout, QHeaderView, QHBoxLayout,
+    QAbstractItemView, QCheckBox, QDateEdit, QGridLayout, QHeaderView, QHBoxLayout,
     QLineEdit, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem,
     QTimeEdit, QWidget,
 )
@@ -16,7 +16,7 @@ from ui.course_dialog import _EditorDialog, _Field, spin
 
 
 class SemesterDialog(_EditorDialog):
-    def __init__(self, semester=None, parent=None):
+    def __init__(self, semester=None, parent=None, *, can_inherit_periods=False):
         super().__init__(tr("settings.term.edit" if semester else "settings.term.new"), parent)
         self.semester = semester
         today = date.today()
@@ -51,6 +51,11 @@ class SemesterDialog(_EditorDialog):
         dates.setColumnStretch(0, 3)
         dates.setColumnStretch(1, 2)
         self.body.addLayout(dates)
+        self.inherit_periods = None
+        if semester is None and can_inherit_periods:
+            self.inherit_periods = QCheckBox()
+            self.inherit_periods.setChecked(True)
+            self.body.addWidget(self.inherit_periods)
         self.body.addStretch()
         self.save.clicked.connect(self._commit)
         self.retranslate()
@@ -68,6 +73,8 @@ class SemesterDialog(_EditorDialog):
         self.monday_edit.calendarWidget().setFirstDayOfWeek(Qt.DayOfWeek.Monday)
         self.monday_edit.setDisplayFormat(tr("settings.term.date_format"))
         self.weeks_edit.setSuffix(tr("course.week_suffix"))
+        if self.inherit_periods is not None:
+            self.inherit_periods.setText(tr("settings.term.inherit_periods"))
         self._date_hint(self.monday_edit.date())
 
     def _date_hint(self, day):
@@ -110,6 +117,7 @@ class PeriodsDialog(_EditorDialog):
         self.semester = semester
         self.periods_value = list(semester.periods)
         self.lunch_after_value = semester.lunch_after
+        self.lunch_rows_value = semester.lunch_rows
         self.period_map = {n: n for n in range(1, len(semester.periods) + 1)}
         self.table = QTableWidget(0, 3)
         self.table.setObjectName("periodTable")
@@ -119,14 +127,15 @@ class PeriodsDialog(_EditorDialog):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.verticalHeader().hide()
-        self.table.verticalHeader().setDefaultSectionSize(38)
+        self.table.verticalHeader().setDefaultSectionSize(46)
         self.table.setShowGrid(False)
         self.table.setMinimumHeight(170)
         self.table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.body.addWidget(self.table, 1)
         for index, period in enumerate(semester.periods):
             self._insert_row(index, QTime.fromString(period.start, "HH:mm"), QTime.fromString(period.end, "HH:mm"), index + 1)
-        self.table.selectRow(self.table.rowCount() - 1)
+        self.table.selectRow(0)
+        self.table.scrollToTop()
         buttons = QHBoxLayout()
         self.before_button = QPushButton()
         self.after_button = QPushButton()
@@ -139,8 +148,19 @@ class PeriodsDialog(_EditorDialog):
         self.before_button.clicked.connect(lambda: self._insert(False))
         self.after_button.clicked.connect(lambda: self._insert(True))
         self.delete_button.clicked.connect(self._remove)
+        self.show_lunch = QCheckBox()
+        self.show_lunch.setChecked(semester.lunch_rows > 0)
+        self.body.addWidget(self.show_lunch)
         self.lunch_edit = spin(0, len(semester.periods), semester.lunch_after)
-        self.body.addWidget(_Field("settings.periods.lunch_position", self.lunch_edit))
+        self.lunch_rows_edit = spin(1, 13, semester.lunch_rows or 2)
+        lunch_options = QHBoxLayout()
+        for key, control in (("settings.periods.lunch_position", self.lunch_edit),
+                             ("settings.periods.lunch_rows", self.lunch_rows_edit)):
+            field = _Field(key, control)
+            field.setEnabled(self.show_lunch.isChecked())
+            self.show_lunch.toggled.connect(field.setEnabled)
+            lunch_options.addWidget(field, 1)
+        self.body.addLayout(lunch_options)
         self.save.clicked.connect(self._commit)
         self.retranslate()
         self.fit(470, 640)
@@ -158,6 +178,7 @@ class PeriodsDialog(_EditorDialog):
         self.before_button.setText(tr("settings.periods.insert_above"))
         self.after_button.setText(tr("settings.periods.insert_below"))
         self.delete_button.setText(tr("settings.periods.delete"))
+        self.show_lunch.setText(tr("settings.periods.show_lunch"))
         self.lunch_edit.setPrefix(tr("settings.periods.lunch_prefix"))
         self.lunch_edit.setSuffix(tr("settings.periods.lunch_suffix"))
         self.lunch_edit.setSpecialValueText(tr("settings.periods.lunch_before"))
@@ -175,7 +196,7 @@ class PeriodsDialog(_EditorDialog):
         for col, value in ((1, start), (2, end)):
             cell = QWidget()
             layout = QHBoxLayout(cell)
-            layout.setContentsMargins(5, 2, 5, 2)
+            layout.setContentsMargins(5, 3, 5, 3)
             time = QTimeEdit(value)
             time.setDisplayFormat("HH:mm")
             time.setAccessibleName(tr("settings.periods.start" if col == 1 else "settings.periods.end"))
@@ -262,4 +283,5 @@ class PeriodsDialog(_EditorDialog):
         self.periods_value = periods
         self.period_map = mapping
         self.lunch_after_value = self.lunch_edit.value()
+        self.lunch_rows_value = self.lunch_rows_edit.value() if self.show_lunch.isChecked() else 0
         self.accept()

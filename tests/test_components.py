@@ -210,3 +210,22 @@ class ComponentTests(unittest.TestCase):
         self.assertTrue(toast.action_button.isHidden())
         QTest.qWait(toast.HOLD_MS + toast.FADE_MS + 160)
         self.assertTrue(toast.isHidden())
+
+    def test_toast_pauses_during_hover_and_restarts_on_leave(self):
+        self.layout.addWidget(QLineEdit())
+        with patch.object(Toast, "HOLD_MS", 160):
+            toast = Toast(self.window)
+        self.show()
+        handle = self.window.windowHandle()
+        QTest.mouseMove(handle, QPoint(10, 10))
+        toast.show_message("Moved", "Undo", lambda: None)
+        self.app.processEvents()
+        QTest.mouseMove(handle, toast.action_button.mapTo(self.window, toast.action_button.rect().center()))
+        self.assertFalse(toast._timer.isActive())
+        QTest.qWait(toast._timer.interval() + toast.FADE_MS + 50)
+        self.assertTrue(toast.isVisible())
+        QTest.mouseMove(handle, QPoint(10, 10))
+        self.assertTrue(toast._timer.isActive())
+        self.assertTrue(toast.isVisible())
+        QTest.qWait(toast._timer.interval() + toast.FADE_MS + 50)
+        self.assertTrue(toast.isHidden())
