@@ -2,18 +2,18 @@
 
 [简体中文](#简体中文) | [English](#english)
 
-[**Windows x64 便携版 v0.5.2 / Windows x64 Portable v0.5.2**](https://github.com/YuHan-233/CourseDeck/releases/download/v0.5.2/CourseDeck-Windows-x64-v0.5.2.exe) · [最新源码发行版 v0.5.4 / Latest Source Release v0.5.4](https://github.com/YuHan-233/CourseDeck/releases/tag/v0.5.4)
+[**Windows x64 便携版 v0.6.0 / Windows x64 Portable v0.6.0**](https://github.com/YuHan-233/CourseDeck/releases/download/v0.6.0/CourseDeck-Windows-x64-v0.6.0.exe) · [发行说明 / Release notes](https://github.com/YuHan-233/CourseDeck/releases/tag/v0.6.0)
 
 ## 简体中文
 
 CourseDeck（课序）是一款面向 Windows 的本地课表与桌面挂件。用周课表安排课程、临时日程和格子备注，再从侧栏查看当前进度和下一项安排。
 
-### 0.5.4 更新
+### 0.6.0 更新
 
-- 拖动课程时可预览名称和时段冲突，定位高亮会逐渐淡出。右键可编辑非本周课程或跳转到教学周。
-- 移动、删除和 CSV 导入后可从提示一键撤销。光标停在提示上时会暂停自动关闭。
-- 课程编辑显示起止时间和节数，匹配的周次预设会高亮。作息编辑可设置午休分隔，新建学期可沿用当前作息。
-- 课程列表新增空状态操作、类型标签、课表定位和多选删除。左右方向键在列表内用于导航，`Ctrl+Shift+Z` 可重做变更。
+- 挂件启动或从托盘唤回时，焦点停在挂件本体，按 `Tab` 可进入控制栏。托盘显隐保留桌面嵌入，重复启动会把嵌入挂件恢复为普通窗口并置前。
+- 拖动课程会预览整个学期的冲突。只有目标节次重叠且课程共享至少一个教学周时才提示冲突。
+- 锁定挂件会关闭撤销提示并暂停撤销和重做，解锁图标采用开口更明显的锁梁。
+- 课程列表多选时，右键菜单仅显示批量删除操作。
 
 ### 核心特性
 
@@ -72,12 +72,12 @@ python -m venv .venv
 
 CourseDeck is a local Windows timetable and desktop widget. Arrange classes, one-off events, and cell notes in a weekly view, then check what's in progress and what's next from the sidebar.
 
-### Changes in 0.5.4
+### Changes in 0.6.0
 
-- Moving a course previews its name and any time conflicts. The highlight fades after locating a course. Right-click an off-week course slot to edit the course or jump to a teaching week.
-- Undo moves, deletions, and CSV imports from the notification. Hover over a notification to pause its dismissal.
-- The course editor shows the start and end times and the number of periods, and highlights matching week presets. Customize the lunch break in Period Times or reuse the current term’s daily times in a new term.
-- The course list has empty-state actions, type badges, timetable navigation, and multi-row deletion. The arrow keys navigate the list, and `Ctrl+Shift+Z` redoes changes.
+- On startup or when shown from the tray, the widget itself holds focus. Press `Tab` to enter the controls. Showing or hiding from the tray keeps the widget embedded, while launching CourseDeck again restores an embedded widget as a foreground window.
+- Dragging a course previews conflicts across the term. A warning appears when the target periods overlap and both entries share at least one teaching week.
+- Locking the widget dismisses the undo notification and disables Undo and Redo while locked. The unlocked icon has a wider opening in its shackle.
+- With multiple rows selected in the course list, the context menu offers only batch deletion.
 
 ### Features
 
