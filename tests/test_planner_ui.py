@@ -17,6 +17,7 @@ from planner import Session, TeachingClass, example_library, load_planner, write
 from storage import load_schedule
 from ui.main_window import DATA_PAGE, LIST_PAGE, PLANNER_PAGE, TERM_PAGE, WEEK_PAGE, MainWindow
 from ui.planner_dialogs import ApplyDialog, DetailDialog, ExportDialog, ImportDialog, ManualClassDialog, PlannerDialog, SelectionDialog
+from ui.planner_grid import _slot_text
 from ui.settings_dialog import PeriodsDialog
 from ui.theme import colors, is_dark
 
@@ -110,8 +111,8 @@ class PlannerUiTests(unittest.TestCase):
         QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=point)
         self.app.processEvents()
 
-    def hover_class(self, code, *, action=False):
-        index = self.entry_index(code)
+    def hover_class(self, code, section="001", *, action=False):
+        index = self.entry_index(code, section)
         view = self.page.library
         view.scrollTo(index, QAbstractItemView.ScrollHint.PositionAtCenter)
         self.app.processEvents()
@@ -424,6 +425,38 @@ class PlannerUiTests(unittest.TestCase):
                 row = canvas._positions[period - 1]
                 band = canvas.grab(QRect(canvas.width() - 12, row + 2, 6, 6)).toImage()
                 self.assertEqual(band.pixelColor(2, 2), QColor(colors()["header"]))
+
+    def test_preview_and_selected_cards_show_instructor_and_target_groups(self):
+        item = TeachingClass("大数据基础", code="DATA101", section="005", teacher_raw="[1001]示例教师",
+                             audience="24级示例班", sessions=(Session(1, 1, 1, (1, 2)),))
+        self.page._update_library((item,), append=True)
+        canvas = self.page.grid.canvas
+        details = (("任课教师", "示例教师"), ("面向班级", "24级示例班"))
+        self.hover_class("DATA101", "005")
+        drawn_details = []
+
+        def record(painter, widget, box, title, subtitle, **options):
+            drawn_details.append(options.get("details"))
+            _slot_text(painter, widget, box, title, subtitle, **options)
+
+        with patch("ui.planner_grid._slot_text", new=record):
+            canvas.grab()
+        self.assertIn(details, drawn_details)
+
+        self.click_class("DATA101", "005")
+        slot = canvas.slots[0]
+        for text in ("任课教师：示例教师", "面向班级：24级示例班"):
+            self.assertIn(text, slot.toolTip())
+        # Use the one-period card height, with enough width to distinguish the rendered fields.
+        slot.resize(140, slot.height())
+        with patch.object(slot, "footer", ""):
+            full_card = slot.grab().toImage()
+            for remaining in (details[:1], details[1:]):
+                with patch.object(slot, "details", remaining):
+                    self.assertNotEqual(full_card, slot.grab().toImage())
+        self.window.toggle_language()
+        self.assertIn("Instructor: 示例教师", slot.toolTip())
+        self.assertIn("Target groups: 24级示例班", slot.accessibleName())
 
     def test_dark_unchecked_checkbox_has_a_visible_themed_border(self):
         self.window.set_theme_mode("dark")

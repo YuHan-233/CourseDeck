@@ -12,8 +12,14 @@ from ui.timetable import CARD_RADIUS, STRIPE_WIDTH, _font, _lanes, _mix, _wrappe
 
 _HEADER = 30
 _AXIS = 65
-_ROW = 40
+_ROW = 54
 _SECTION = 17
+
+
+def _slot_details(item):
+    return tuple((tr(key), value) for key, value in (
+        ("planner.field.teacher", item.teacher), ("planner.field.audience", item.audience),
+    ) if value)
 
 
 class _Slot(QPushButton):
@@ -25,8 +31,10 @@ class _Slot(QPushButton):
         self.retranslate()
 
     def retranslate(self):
+        self.details = _slot_details(self.item)
+        detail_lines = (tr("planner.field_value", field=label, value=value) for label, value in self.details)
         description = "\n".join(filter(None, (self.item.name, section_label(self.item),
-                                                session_text(self.session), self.session.location)))
+                                                session_text(self.session), self.session.location, *detail_lines)))
         self.setAccessibleName(description.replace("\n", " · "))
         self.setToolTip(description)
         weeks = self.session.weeks
@@ -51,26 +59,38 @@ class _Slot(QPushButton):
         painter.setPen(QPen(QColor(accent) if self.hasFocus() else _mix(background, accent, .23), 1))
         painter.drawPath(outline)
         painter.setPen(QColor(course_ink(self.item.color)))
-        _slot_text(painter, self, box, self.item.name, self.session.location, footer=self.footer)
+        details = (*self.details, ("", self.session.location)) if self.session.location else self.details
+        _slot_text(painter, self, box, self.item.name, "", details=details, footer=self.footer)
 
 
-def _slot_text(painter, widget, box, title, subtitle, *, footer=""):
+def _slot_text(painter, widget, box, title, subtitle, *, details=(), footer=""):
     painter.save()
     content = box.adjusted(7, 3, -4, -1)
     width = max(1, int(content.width()))
     font = _font(widget, 12)
     layout, title_height = _wrapped(title, font, width, widget)
-    used = min(title_height, int(layout.lineAt(0).height() * 2)) if layout.lineCount() else 0
+    title_line = int(layout.lineAt(0).height()) if layout.lineCount() else 0
+    painter.setFont(_font(widget, 10))
+    metrics = painter.fontMetrics()
+    height = metrics.height()
+    used = min(title_height, title_line * 2)
+    if details and used + min(len(details) + bool(subtitle), 2) * height > content.height():
+        used = min(used, title_line)
     painter.setClipRect(QRectF(content.x(), content.y(), width, min(content.height(), used)))
     layout.draw(painter, content.topLeft())
     painter.setClipRect(content)
-    painter.setFont(_font(widget, 10))
-    height = painter.fontMetrics().height()
-    if subtitle and used + height <= content.height():
-        elided = painter.fontMetrics().elidedText(subtitle, Qt.TextElideMode.ElideRight, width)
+    lines = [subtitle] if subtitle else []
+    for label, value in details:
+        value = " ".join(value.splitlines())
+        if label and metrics.horizontalAdvance(label) < width / 2:
+            value = tr("planner.field_value", field=label, value=value)
+        lines.append(value)
+    for text in lines[:max(0, int((content.height() - used) // height))]:
+        elided = metrics.elidedText(text, Qt.TextElideMode.ElideRight, width)
         painter.drawText(QRectF(content.x(), content.y() + used, width, height), Qt.AlignmentFlag.AlignVCenter, elided)
-    if footer and used + height * (2 if subtitle else 1) + 2 <= content.height():
-        elided = painter.fontMetrics().elidedText(footer, Qt.TextElideMode.ElideRight, width)
+        used += height
+    if footer and used + height + 2 <= content.height():
+        elided = metrics.elidedText(footer, Qt.TextElideMode.ElideRight, width)
         painter.drawText(QRectF(content.x(), content.bottom() - height, width, height),
                          Qt.AlignmentFlag.AlignVCenter, elided)
     painter.restore()
@@ -227,6 +247,7 @@ class _GridCanvas(QWidget):
                 painter.setFont(_font(self, 9))
                 painter.drawText(QRectF(0, y + 20, _AXIS, 14), centered, f"{times.start}–{times.end}")
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        preview_details = _slot_details(self.preview) if self._preview_rects else ()
         for session, box in self._preview_rects:
             names = list(dict.fromkeys(hit.other.name for hit in self.preview_matches.conflicts
                                        if hit.day == session.day and hit.first <= session.end_period
@@ -238,9 +259,9 @@ class _GridCanvas(QWidget):
             painter.setPen(QPen(ink, 1, Qt.PenStyle.DashLine))
             painter.drawRoundedRect(box, CARD_RADIUS, CARD_RADIUS)
             painter.setPen(ink)
-            subtitle = (tr("planner.preview_conflict", names=" / ".join(names)) if names else
-                        tr("planner.preview_section", section=section_label(self.preview)))
-            _slot_text(painter, self, box, self.preview.name, subtitle)
+            subtitle = tr("planner.preview_conflict", names=" / ".join(names)) if names else ""
+            footer = tr("planner.preview_section", section=section_label(self.preview)) if not names else ""
+            _slot_text(painter, self, box, self.preview.name, subtitle, details=preview_details, footer=footer)
 
 
 class _LaneSession:
