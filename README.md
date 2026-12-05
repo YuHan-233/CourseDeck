@@ -2,18 +2,17 @@
 
 [简体中文](#简体中文) | [English](#english)
 
-[**Windows x64 便携版 v0.6.0 / Windows x64 Portable v0.6.0**](https://github.com/YuHan-233/CourseDeck/releases/download/v0.6.0/CourseDeck-Windows-x64-v0.6.0.exe) · [发行说明 / Release notes](https://github.com/YuHan-233/CourseDeck/releases/tag/v0.6.0)
+[**Windows x64 便携版 v1.0.0 / Windows x64 Portable v1.0.0**](https://github.com/YuHan-233/CourseDeck/releases/download/v1.0.0/CourseDeck-Windows-x64-v1.0.0.exe) · [发行说明 / Release notes](https://github.com/YuHan-233/CourseDeck/releases/tag/v1.0.0)
 
 ## 简体中文
 
-CourseDeck（课序）是一款面向 Windows 的本地课表与桌面挂件。用周课表安排课程、临时日程和格子备注，再从侧栏查看当前进度和下一项安排。
+CourseDeck（课序）是一款面向 Windows 的本地课表、模拟选课工具与桌面挂件。用模拟选课比较教学班和备选方案，再在周课表管理课程、临时日程和格子备注。
 
-### 0.6.0 更新
+### 1.0.0 更新
 
-- 挂件启动或从托盘唤回时，焦点停在挂件本体，按 `Tab` 可进入控制栏。托盘显隐保留桌面嵌入，重复启动会把嵌入挂件恢复为普通窗口并置前。
-- 拖动课程会预览整个学期的冲突。只有目标节次重叠且课程共享至少一个教学周时才提示冲突。
-- 锁定挂件会关闭撤销提示并暂停撤销和重做，解锁图标采用开口更明显的锁梁。
-- 课程列表多选时，右键菜单仅显示批量删除操作。
+- 新增「模拟选课」。可直接导入教务 XLSX 或 CSV，合并同一教学班的多个上课时段，也可手动添加教学班。
+- 支持按关键词、年级、校区和课程筛选，独立维护三套方案。悬停即可预览周课表、任课教师和面向班级，冲突判断使用实际重叠的教学周与节次。
+- 支持复制或保存抢课清单。固定时段可追加到当前学期、替换课程或导入新学期，并支持撤销。无固定时间的实践课计入方案学分。
 
 ### 核心特性
 
@@ -49,6 +48,7 @@ python -m venv .venv
 
 - 首次启动时，程序从 `data/schedule.example.json` 初始化 `data/schedule.json`。示例课程采用中英并列名称，可在「学期与作息」修改示例学期的首周日期。课程名、地点等自行填写的内容会按原文显示。
 - 课程、作息和界面语言 `settings.language` 保存在 schema v1 的 `data/schedule.json`。主题、窗口位置和大小、挂件及周课表显示偏好保存在 `data/window.ini`。这些本地文件均由 Git 忽略。
+- 模拟选课课库、三套方案及筛选偏好独立保存在 `data/course_planner.json`。复制整个 `data/` 目录可一并备份或迁移。
 - 从旧版升级时，在原文件夹中替换 EXE 即可沿用课表和偏好。如果换到新目录，请一并复制旧目录下的 `data/` 文件夹。
 - 「数据管理 → 导出 JSON」备份所有学期。在「恢复备份」中点击「选择备份」，校验后会提示替换课表，并保留当前界面语言。
 - 「保存模板」生成可在 Excel 中编辑的 CSV。模板沿用「课程名称」「星期」「开始节次」「结束节次」等中文列名。导入目标为当前学期，发现错误时可根据提示的行号修正后重试。
@@ -66,18 +66,17 @@ python -m venv .venv
 
 ### 源码与许可证
 
-`main.py` 是应用入口，`i18n.py` 管理界面翻译，`models.py` 和 `storage.py` 负责课表模型与文件读写，`ui/` 包含窗口、课表和对话框。项目使用 [MIT License](LICENSE)。
+`main.py` 是应用入口，`i18n.py` 管理界面翻译，`models.py` 和 `storage.py` 负责课表模型与文件读写，`planner.py` 负责模拟选课的数据处理，`ui/` 包含窗口、课表和对话框。项目使用 [MIT License](LICENSE)。
 
 ## English
 
-CourseDeck is a local Windows timetable and desktop widget. Arrange classes, one-off events, and cell notes in a weekly view, then check what's in progress and what's next from the sidebar.
+CourseDeck is a local Windows timetable, course planner, and desktop widget. Compare class sections and trial plans, then manage classes, one-off events, and cell notes in the weekly view.
 
-### Changes in 0.6.0
+### Changes in 1.0.0
 
-- On startup or when shown from the tray, the widget itself holds focus. Press `Tab` to enter the controls. Showing or hiding from the tray keeps the widget embedded, while launching CourseDeck again restores an embedded widget as a foreground window.
-- Dragging a course previews conflicts across the term. A warning appears when the target periods overlap and both entries share at least one teaching week.
-- Locking the widget dismisses the undo notification and disables Undo and Redo while locked. The unlocked icon has a wider opening in its shackle.
-- With multiple rows selected in the course list, the context menu offers only batch deletion.
+- Import university class lists directly from XLSX or CSV in **Course Planner**. CourseDeck combines meeting times for the same section, and you can add sections manually.
+- Filter by keyword, year group, campus, or course and keep three independent plans. Hover to preview classes, instructors, and target groups. Conflicts depend on overlapping periods and shared teaching weeks.
+- Copy or save an enrollment list. Add fixed meeting times to the current term, replace courses, or import into a new term with undo support. Unscheduled practical work counts toward plan credits.
 
 ### Features
 
@@ -113,6 +112,7 @@ You can also double-click **Start-CourseDeck.cmd** after setup. Click an empty c
 
 - On first launch, CourseDeck uses `data/schedule.example.json` to create `data/schedule.json`. The example uses bilingual course names. You can edit the example start date under **Term & Periods**. User-entered names and locations appear as written.
 - Courses, periods, and the interface language (`settings.language`) are stored in the schema v1 file `data/schedule.json`. Theme, window geometry, widget, and timetable display preferences are stored in `data/window.ini`. Git ignores both local files.
+- The planner stores its class library, three plans, and filter preferences in `data/course_planner.json`. Copy the entire `data/` directory to back up or move them along with the timetable.
 - To upgrade, replace the EXE in its existing folder to keep your schedule and preferences. If you move to a new folder, copy the old `data/` directory with it.
 - Use **Data Management → Export JSON** to back up all terms. In **Restore Backup**, click **Choose Backup** to select a file. CourseDeck validates it before asking to replace the schedule and keeps your current interface language.
 - Use **Save Template** to create a CSV you can edit in Excel. For compatibility, the template uses the existing Chinese column names, including `课程名称` (course name), `星期` (weekday), `开始节次` (start period), and `结束节次` (end period). Imports apply to the active term and report the row number for any error.
@@ -130,4 +130,4 @@ Find the executable at `dist/CourseDeck-Windows-x64.exe`. Keep it in a writable 
 
 ### Source and license
 
-`main.py` starts the app, `i18n.py` handles interface translations, and `models.py` and `storage.py` handle schedules and file operations. `ui/` contains the windows, timetable, and dialogs. CourseDeck is available under the [MIT License](LICENSE).
+`main.py` starts the app, `i18n.py` handles interface translations, and `models.py` and `storage.py` handle schedules and file operations. `planner.py` handles course-planning data, and `ui/` contains the windows, timetable, and dialogs. CourseDeck is available under the [MIT License](LICENSE).
