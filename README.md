@@ -24,6 +24,12 @@ CourseDeck（课序）是一款面向 Windows 的本地课表、模拟选课工�
 
 ### 截图
 
+#### 模拟选课
+
+![CourseDeck 浅色中文模拟选课，展示年级筛选、课程预览和任课教师，使用示例数据](docs/course-planner-zh.png)
+
+#### 每周课表
+
 ![CourseDeck 浅色中文课表，使用示例数据](docs/weekly-schedule-zh.png)
 
 ### 快速启动
@@ -87,6 +93,12 @@ CourseDeck is a local Windows timetable, course planner, and desktop widget. Com
 - Manage multiple terms, back up and restore with JSON, or use Excel-compatible CSV import, export, and templates.
 
 ### Screenshots
+
+#### Course Planner
+
+![CourseDeck dark-theme planner in English showing year filters and a class preview with example data](docs/course-planner-en.png)
+
+#### Weekly Schedule
 
 ![CourseDeck dark-theme weekly schedule in English with example data](docs/weekly-schedule-en.png)
 
