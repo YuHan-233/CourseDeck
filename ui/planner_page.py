@@ -267,18 +267,28 @@ class _LibraryView(QListView):
         self.doubleClicked.connect(lambda index: self.details_requested.emit(index.data(_CLASS_ROW)))
 
     def mouseMoveEvent(self, event):
-        self.hovered.emit(self.indexAt(event.position().toPoint()).data(_CLASS_ROW))
         super().mouseMoveEvent(event)
+        self._update_hover(event.position().toPoint())
+
+    def _update_hover(self, point):
+        index = self.indexAt(point)
+        entry = index.data(_CLASS_ROW)
+        if entry is not None and self.itemDelegate().action_rect(self.visualRect(index), entry).contains(point):
+            self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
+        else:
+            self.viewport().unsetCursor()
+        self.hovered.emit(entry)
 
     def viewportEvent(self, event):
         if event.type() == QEvent.Type.Leave:
+            self.viewport().unsetCursor()
             self.hovered.emit(None)
         return super().viewportEvent(event)
 
     def scrollContentsBy(self, dx, dy):
         super().scrollContentsBy(dx, dy)
         if self.viewport().underMouse():
-            self.hovered.emit(self.indexAt(self.viewport().mapFromGlobal(QCursor.pos())).data(_CLASS_ROW))
+            self._update_hover(self.viewport().mapFromGlobal(QCursor.pos()))
 
     def mouseReleaseEvent(self, event):
         point = event.position().toPoint()
@@ -620,6 +630,7 @@ class PlannerPage(QWidget):
             pill = button(item.name.replace("&", "&&"), role="quiet")
             pill.setObjectName("plannerPill")
             pill.setAccessibleName(item.name)
+            pill.setFixedHeight(27)
             pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
             pill.setToolTip(section_label(item))
             pill.clicked.connect(lambda checked, current=item: self._details(current))
@@ -655,20 +666,30 @@ class PlannerPage(QWidget):
         self._save_state(replace(self.state, active_plan=index))
 
     def _select_class(self, entry):
-        self._preview(None)
         item = entry.item
         keys = self.state.plans[self.state.active_plan]
         if entry.selected:
+            self._preview(None)
             self._withdraw(item)
             return
+        horizontal = self.grid.horizontalScrollBar()
+        vertical = self.grid.verticalScrollBar()
+        # Clearing the preview can briefly collapse the weekend columns and clamp the scrollbars.
+        preview_position = (horizontal.value(), vertical.value()) if self._preview_scroll is not None else None
         if entry.matches.blocked:
             dialog = SelectionDialog(item, entry.matches, self.window)
             accepted = dialog.exec() == QDialog.DialogCode.Accepted
             dialog.deleteLater()
             if not accepted:
+                self._preview(None)
                 return
+        self._preview_scroll = None
+        self._preview(None)
         removed = entry.matches.remove_ids
         if self._save_state(self.state.with_selection((*[key for key in keys if key not in removed], item.id))):
+            if preview_position is not None:
+                horizontal.setValue(preview_position[0])
+                vertical.setValue(preview_position[1])
             self.window.show_notice("planner.replaced_notice" if removed else "planner.selected_notice", name=item.name)
 
     def _withdraw(self, item):

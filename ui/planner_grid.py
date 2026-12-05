@@ -5,7 +5,7 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QFrame, QPushButton, QScrollArea, QWidget
 
 from i18n import tr
-from planner import section_label, session_text
+from planner import section_label, session_text, week_summary
 from ui.theme import colors, course_colors, course_ink
 from ui.timetable import CARD_RADIUS, STRIPE_WIDTH, _font, _lanes, _mix, _wrapped
 
@@ -29,6 +29,12 @@ class _Slot(QPushButton):
                                                 session_text(self.session), self.session.location)))
         self.setAccessibleName(description.replace("\n", " · "))
         self.setToolTip(description)
+        weeks = self.session.weeks
+        if len(weeks) > 1 and len({week % 2 for week in weeks}) == 1:
+            summary = tr("main.list.parity.odd" if weeks[0] % 2 else "main.list.parity.even")
+        else:
+            summary = week_summary(weeks)
+        self.footer = " · ".join(filter(None, (self.item.section, summary)))
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -45,10 +51,10 @@ class _Slot(QPushButton):
         painter.setPen(QPen(QColor(accent) if self.hasFocus() else _mix(background, accent, .23), 1))
         painter.drawPath(outline)
         painter.setPen(QColor(course_ink(self.item.color)))
-        _slot_text(painter, self, box, self.item.name, self.session.location or section_label(self.item))
+        _slot_text(painter, self, box, self.item.name, self.session.location, footer=self.footer)
 
 
-def _slot_text(painter, widget, box, title, subtitle):
+def _slot_text(painter, widget, box, title, subtitle, *, footer=""):
     painter.save()
     content = box.adjusted(7, 3, -4, -1)
     width = max(1, int(content.width()))
@@ -60,9 +66,13 @@ def _slot_text(painter, widget, box, title, subtitle):
     painter.setClipRect(content)
     painter.setFont(_font(widget, 10))
     height = painter.fontMetrics().height()
-    if used + height <= content.height():
+    if subtitle and used + height <= content.height():
         elided = painter.fontMetrics().elidedText(subtitle, Qt.TextElideMode.ElideRight, width)
         painter.drawText(QRectF(content.x(), content.y() + used, width, height), Qt.AlignmentFlag.AlignVCenter, elided)
+    if footer and used + height * (2 if subtitle else 1) + 2 <= content.height():
+        elided = painter.fontMetrics().elidedText(footer, Qt.TextElideMode.ElideRight, width)
+        painter.drawText(QRectF(content.x(), content.bottom() - height, width, height),
+                         Qt.AlignmentFlag.AlignVCenter, elided)
     painter.restore()
 
 
@@ -198,7 +208,9 @@ class _GridCanvas(QWidget):
             if y > event.rect().bottom() or y + _ROW + _SECTION < event.rect().top():
                 continue
             if period in self._bands:
-                painter.fillRect(0, y, self.width(), _SECTION, QColor(palette["divider"]))
+                painter.fillRect(0, y, self.width(), _SECTION, QColor(palette["header"]))
+                painter.setPen(QColor(palette["line"]))
+                painter.drawLine(0, y, self.width(), y)
                 painter.setFont(_font(self, 10))
                 painter.setPen(QColor(palette["muted"]))
                 painter.drawText(QRectF(4, y, self.width() - 8, _SECTION),

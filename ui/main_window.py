@@ -1026,6 +1026,7 @@ class MainWindow(QMainWindow):
                     semester.weeks = desired.weeks
                 if previous.periods != desired.periods and semester.periods == previous.periods:
                     semester.periods = deepcopy(desired.periods)
+                    semester.lunch_after = min(semester.lunch_after, len(semester.periods))
         switched_semester = candidate.active_id != self.schedule.active_id
         if self.commit(candidate, reset_week=switched_semester):
             destination.append(source.pop())

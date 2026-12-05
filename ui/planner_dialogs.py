@@ -176,8 +176,7 @@ class ManualClassDialog(PlannerDialog):
 
     def add_session(self, *, reveal=False):
         row = _SessionFields(self)
-        if reveal:
-            row.day.setCurrentIndex(1)
+        row.day.setCurrentIndex(1)
         self.sessions.append(row)
         self.session_layout.addWidget(row)
         self.sessions[0].remove.setEnabled(len(self.sessions) > 1)

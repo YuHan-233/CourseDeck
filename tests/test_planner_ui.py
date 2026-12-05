@@ -4,10 +4,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from PySide6.QtCore import QCoreApplication, QEvent, QMimeData, QPoint, QPointF, QTimer, QUrl, Qt
-from PySide6.QtGui import QDragEnterEvent, QDropEvent, QMouseEvent
+from PySide6.QtCore import QCoreApplication, QEvent, QMimeData, QPoint, QPointF, QRect, QTimer, QUrl, Qt
+from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QMouseEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QAbstractItemView, QApplication, QDialog, QFrame, QLabel, QListView
+from PySide6.QtWidgets import (
+    QAbstractItemView, QApplication, QDialog, QFrame, QLabel, QListView, QScrollArea, QStyle, QStyleOptionButton,
+)
 
 from i18n import set_language, tr
 from models import Course, Schedule, make_semester
@@ -15,7 +17,8 @@ from planner import Session, TeachingClass, example_library, load_planner, write
 from storage import load_schedule
 from ui.main_window import DATA_PAGE, LIST_PAGE, PLANNER_PAGE, TERM_PAGE, WEEK_PAGE, MainWindow
 from ui.planner_dialogs import ApplyDialog, DetailDialog, ExportDialog, ImportDialog, ManualClassDialog, PlannerDialog, SelectionDialog
-from ui.theme import is_dark
+from ui.settings_dialog import PeriodsDialog
+from ui.theme import colors, is_dark
 
 
 class PlannerUiTests(unittest.TestCase):
@@ -107,12 +110,15 @@ class PlannerUiTests(unittest.TestCase):
         QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=point)
         self.app.processEvents()
 
-    def hover_class(self, code):
+    def hover_class(self, code, *, action=False):
         index = self.entry_index(code)
         view = self.page.library
         view.scrollTo(index, QAbstractItemView.ScrollHint.PositionAtCenter)
         self.app.processEvents()
-        point = view.visualRect(index).intersected(view.viewport().rect()).center()
+        rect = view.visualRect(index)
+        if action:
+            rect = view.itemDelegate().action_rect(rect, self.page.library_model.entries[index.row()])
+        point = rect.intersected(view.viewport().rect()).center()
         event = QMouseEvent(QEvent.Type.MouseMove, QPointF(point), QPointF(view.viewport().mapToGlobal(point)),
                             Qt.MouseButton.NoButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
         self.app.sendEvent(view.viewport(), event)
@@ -225,6 +231,33 @@ class PlannerUiTests(unittest.TestCase):
                           DetailDialog, lambda dialog: dialog.save.click())
         self.assertEqual(canvas.days, 5)
 
+    def test_selecting_a_preview_keeps_evening_weekend_scroll_and_action_cursor(self):
+        item = TeachingClass("周日晚间课程", code="SUN", section="001", sessions=(Session(7, 11, 13, (1, 3, 5)),))
+        self.page._update_library((item,), append=True)
+        grid = self.page.grid
+        view = self.page.library
+        left = grid.horizontalScrollBar()
+        top = grid.verticalScrollBar()
+
+        self.hover_class("SUN")
+        self.assertEqual(view.viewport().cursor().shape(), Qt.CursorShape.ArrowCursor)
+        self.assertGreater(top.value(), 0)
+        self.app.sendEvent(view.viewport(), QEvent(QEvent.Type.Leave))
+        self.assertEqual((left.value(), top.value()), (0, 0))
+
+        self.hover_class("SUN", action=True)
+        self.assertEqual(view.viewport().cursor().shape(), Qt.CursorShape.PointingHandCursor)
+        position = (left.value(), top.value())
+        self.assertGreater(position[0], 0)
+        self.assertGreater(position[1], 0)
+        self.click_class("SUN")
+        self.assertEqual(self.page.state.selected, (item,))
+        self.assertIsNone(grid.canvas.preview)
+        self.assertIsNone(self.page._preview_scroll)
+        self.assertEqual((left.value(), top.value()), position)
+        self.app.sendEvent(view.viewport(), QEvent(QEvent.Type.Leave))
+        self.assertEqual(view.viewport().cursor().shape(), Qt.CursorShape.ArrowCursor)
+
     def test_import_confirmation_manual_practice_and_export(self):
         path = self.path.with_name("import.csv")
         write_template(path)
@@ -247,7 +280,12 @@ class PlannerUiTests(unittest.TestCase):
             dialog.fields["code"].setText("ART101")
             dialog.fields["section"].setText("7")
             dialog.fields["credits"].setText("1.5")
-            dialog.sessions[0].location.setText("Lab 4")
+            first = dialog.sessions[0]
+            self.assertEqual(first.day.currentData(), "1")
+            self.assertTrue(first.period.isEnabled() and first.weeks.isEnabled() and first.parity.isEnabled())
+            first.day.setCurrentIndex(first.day.findData(""))
+            self.assertFalse(first.period.isEnabled() or first.weeks.isEnabled() or first.parity.isEnabled())
+            first.location.setText("Lab 4")
             dialog.save.click()
 
         self.drive_dialog(self.page.manual_action.trigger, ManualClassDialog, enter)
@@ -279,6 +317,21 @@ class PlannerUiTests(unittest.TestCase):
             self.drive_dialog(self.page.export_button.click, ExportDialog, lambda dialog: dialog._save_file())
         self.assertIn("ART101", target.read_text(encoding="utf-8"))
         self.assertEqual(self.window.toast.action_button.text(), tr("toast.open_folder"))
+
+    def test_practice_pills_fit_above_the_horizontal_scrollbar(self):
+        long_name = TeachingClass("工程实践与课程设计" * 5, code="LONGPR", section="001", unscheduled=True)
+        self.page._update_library((long_name,), append=True)
+        self.click_class("PR101")
+        self.click_class("LONGPR")
+        area = self.page.practice_panel.findChild(QScrollArea)
+        self.app.processEvents()
+        scrollbar = area.horizontalScrollBar()
+        self.assertGreater(scrollbar.maximum(), 0)
+        self.assertTrue(scrollbar.isVisible())
+        for index in range(self.page.practice_row.count()):
+            pill = self.page.practice_row.itemAt(index).widget()
+            self.assertEqual((pill.height(), pill.minimumHeight(), pill.maximumHeight()), (27, 27, 27))
+            self.assertLess(pill.mapTo(area.viewport(), pill.rect().bottomLeft()).y(), area.viewport().height())
 
     def test_apply_replace_expand_crop_new_term_and_keyboard_undo(self):
         long = TeachingClass("扩展排课", code="EXT", section="001", credits="3", sessions=(
@@ -326,6 +379,67 @@ class PlannerUiTests(unittest.TestCase):
         self.assertEqual(load_schedule(self.path), self.schedule)
         shortcut(Qt.Key.Key_Y)
         self.assertEqual(load_schedule(self.path), added)
+
+    def test_undo_and_redo_period_expansion_after_moving_lunch(self):
+        item = TeachingClass("晚间扩展课程", code="EVENING", section="001", sessions=(Session(2, 14, 15, (1,)),))
+        self.page._update_library((item,), append=True)
+        self.click_class("EVENING")
+        self.drive_dialog(self.page.apply_button.click, ApplyDialog, lambda dialog: dialog.save.click())
+
+        def move_lunch(dialog):
+            dialog.lunch_edit.setValue(14)
+            dialog.save.click()
+
+        self.drive_dialog(self.window.edit_periods, PeriodsDialog, move_lunch)
+        self.assertEqual((len(self.window.semester.periods), self.window.semester.lunch_after), (15, 14))
+        self.window.undo_course_change()
+        undone = load_schedule(self.path).active
+        self.assertEqual((len(undone.periods), undone.lunch_after), (12, 12))
+        self.assertEqual(undone.courses, self.semester.courses)
+        self.window.redo_course_change()
+        redone = load_schedule(self.path).active
+        self.assertEqual((len(redone.periods), redone.lunch_after), (15, 12))
+        self.assertIn("晚间扩展课程", [course.name for course in redone.courses])
+
+    def test_slot_footer_and_themed_day_part_bands(self):
+        self.click_class("CS101")
+        canvas = self.page.grid.canvas
+        monday, wednesday = canvas.slots
+        self.assertEqual(monday.footer, "001 · 单周")
+        self.assertIn("1–16", wednesday.footer)
+        monday.resize(140, 80)
+        with_footer = monday.grab().toImage()
+        with patch.object(monday, "footer", ""):
+            self.assertNotEqual(with_footer, monday.grab().toImage())
+        monday.resize(140, 26)
+        short_card = monday.grab().toImage()
+        with patch.object(monday, "footer", ""):
+            self.assertEqual(short_card, monday.grab().toImage())
+
+        for mode in ("light", "dark", "system"):
+            self.window.set_theme_mode(mode)
+            self.app.processEvents()
+            self.assertEqual(set(canvas._bands.values()), {"planner.afternoon", "planner.evening"})
+            for period in canvas._bands:
+                row = canvas._positions[period - 1]
+                band = canvas.grab(QRect(canvas.width() - 12, row + 2, 6, 6)).toImage()
+                self.assertEqual(band.pixelColor(2, 2), QColor(colors()["header"]))
+
+    def test_dark_unchecked_checkbox_has_a_visible_themed_border(self):
+        self.window.set_theme_mode("dark")
+        self.app.processEvents()
+        checkbox = self.page.weekends
+        self.assertFalse(checkbox.isChecked())
+        option = QStyleOptionButton()
+        checkbox.initStyleOption(option)
+        rect = checkbox.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, option, checkbox)
+        image = checkbox.grab(rect).toImage()
+        ink = {image.pixelColor(x, y).name() for x in range(image.width()) for y in range(image.height())}
+        palette = colors()
+        self.assertTrue(ink & {palette["hint"].lower(), palette["accent"].lower()})
+        self.assertIn(palette["surface"].lower(), ink)
+        checkbox.setChecked(True)
+        self.assertNotEqual(checkbox.grab(rect).toImage(), image)
 
     def test_themes_languages_and_virtualized_thousand_class_search(self):
         library = tuple(TeachingClass(f"Class {i:04}", section="001", audience="2024示例班", unscheduled=True)

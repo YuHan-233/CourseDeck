@@ -180,6 +180,9 @@ def app_stylesheet() -> str:
         background: {c['accent_solid_hover']}; }}
     QPushButton:default:enabled:focus, QPushButton#primary:enabled:focus, QPushButton[primary="true"]:enabled:focus {{
         border-color: {c['on_accent_solid']}; }}
+    QCheckBox::indicator:unchecked {{ background: {c['surface']}; border: 1px solid {c['hint']}; border-radius: 3px; }}
+    QCheckBox::indicator:unchecked:hover {{ border-color: {c['accent']}; }}
+    QCheckBox::indicator:unchecked:disabled {{ border-color: {c['divider']}; }}
     QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox, QDateEdit, QTimeEdit {{
         padding: 5px 8px; border: 1px solid {c['divider']}; border-radius: 7px;
         background: {c['surface']}; color: {c['text']}; selection-background-color: {c['accent_solid']};

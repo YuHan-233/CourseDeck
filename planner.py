@@ -25,7 +25,8 @@ MAX_WEEK = 53
 MAX_PERIOD = 99
 PLAN_KEYS = ("planner.plan.1", "planner.plan.2", "planner.plan.3")
 OTHER_GRADE = "other"
-_DASHES = str.maketrans("－–—～~至", "------")
+_DASHES = str.maketrans("－–—～~至到", "-------")
+_SPAN_SEPARATORS = r"[,，、;；]"
 
 HEADERS = {
     "campus": ("校区",),
@@ -88,7 +89,8 @@ class TeachingClass:
                 type(self.unscheduled) is not bool or (not self.unscheduled and
                                                       (not self.sessions or self.unscheduled_locations))):
             raise ValueError(tr("planner.invalid_class"))
-        _credits(self.credits)
+        credits = _credits(self.credits)
+        object.__setattr__(self, "credits", "" if credits is None else format(credits, "f"))
 
     @property
     def teacher(self):
@@ -160,21 +162,27 @@ class PlannerState:
 
 
 def _credits(value):
+    text = re.sub(r"\s*(?:学分|分)$", "", value.strip()).strip()
+    if text.casefold() in ("", "-", "--", "－", "—", "/", "待定", "n/a"):
+        return None
     try:
-        number = Decimal(value or "0")
+        number = Decimal(text)
         if number.is_finite() and 0 <= number <= 1000 and (not number or number.adjusted() >= -10):
-            return number
+            # Remove the extra digits that spreadsheet floating-point values can carry.
+            return number.quantize(Decimal("0.0000000001")).normalize()
     except InvalidOperation:
         pass
     raise ValueError(tr("planner.invalid_credits"))
 
 
 def credit_total(classes):
-    return format(sum((_credits(item.credits) for item in classes), Decimal(0)).normalize(), "f")
+    return format(sum((Decimal(item.credits or "0") for item in classes), Decimal(0)).normalize(), "f")
 
 
 def extract_grades(audience):
-    pattern = r"(?<!\d)(?:20(\d{2})(?!\d)|(\d{2})\s*级)|(?:^|[\s+＋,，、;；/／|&＆()（）【\[：:])\s*(\d{2})(?!\d)(?=[^\W\d_])"
+    year = r"1[5-9]|2[0-9]|3[0-5]"
+    pattern = (rf"(?<!\d)(?:20({year})(?!\d)|({year})\s*级)"
+               rf"|(?:^|[\s+＋,，、;；/／|&＆()（）【\[：:])\s*({year})(?!\d)(?=[^\W\d_])")
     return tuple(sorted({next(group for group in match.groups() if group) + "级"
                          for match in re.finditer(pattern, audience)}))
 
@@ -193,30 +201,46 @@ def parse_parity(value):
 def parse_weeks(value, parity="all", *, default=18):
     if parity not in PARITIES:
         raise ValueError(tr("planner.invalid_parity", value=parity))
-    text = re.sub(r"\s+|第|周", "", value).translate(_DASHES) or f"1-{default}"
-    weeks = set()
-    for piece in re.split(r"[,，、;；]", text):
-        span = re.fullmatch(r"([0-9]{1,2})(?:-([0-9]{1,2}))?", piece)
+    text = re.sub(r"\s+|第|周", "", value.casefold()).translate(_DASHES).replace("（", "(").replace("）", ")")
+    pieces = [piece for piece in re.split(_SPAN_SEPARATORS, text) if piece] or [f"1-{default}"]
+    ranges = []
+    tag = r"仅?[单双]|odd|even"
+    for piece in pieces:
+        span = re.fullmatch(rf"([0-9]{{1,2}})(?:-([0-9]{{1,2}}))?(?:\(({tag})\)|({tag}))?", piece)
         if span:
             first, last = int(span[1]), int(span[2] or span[1])
             if 1 <= first <= last <= MAX_WEEK:
-                weeks.update(w for w in range(first, last + 1)
-                             if parity == "all" or w % 2 == (parity == "odd"))
+                inline = parse_parity((span[3] or span[4] or "").removeprefix("仅"))
+                ranges.append((first, last, inline))
                 continue
         raise ValueError(tr("planner.invalid_weeks", value=value, maximum=MAX_WEEK))
+    # A lone trailing qualifier applies to the expression. Multiple qualifiers describe individual ranges.
+    trailing = ranges[-1][2] if all(inline == "all" for _, _, inline in ranges[:-1]) else "all"
+    weeks = set()
+    for first, last, inline in ranges:
+        effective = trailing if inline == "all" else inline
+        weeks.update(w for w in range(first, last + 1)
+                     if (parity == "all" or w % 2 == (parity == "odd"))
+                     and (effective == "all" or w % 2 == (effective == "odd")))
     if not weeks:
         raise ValueError(tr("planner.empty_weeks", value=value))
     return tuple(sorted(weeks))
 
 
 def parse_periods(value, length=""):
-    text = re.sub(r"\s+|第|节", "", value).translate(_DASHES)
+    text = re.sub(r"\s+|第|小?节", "", value).translate(_DASHES)
     span = re.fullmatch(r"([0-9]{1,2})(?:-([0-9]{1,2}))?", text)
-    length = length.strip().removesuffix("节").strip()
+    length = re.sub(r"\s*小?节$", "", length.strip())
     if span and (span[2] or not length or re.fullmatch(r"[1-9][0-9]?", length)):
         first = int(span[1])
         last = int(span[2]) if span[2] else first + int(length or 1) - 1
         if 1 <= first <= last <= MAX_PERIOD:
+            return first, last
+    pieces = re.split(_SPAN_SEPARATORS, text)
+    if len(pieces) > 1 and all(re.fullmatch(r"[0-9]{1,2}", piece) for piece in pieces):
+        periods = [int(piece) for piece in pieces]
+        first, last = periods[0], periods[-1]
+        if 1 <= first <= last <= MAX_PERIOD and periods == list(range(first, last + 1)):
             return first, last
     raise ValueError(tr("planner.invalid_periods", value=" / ".join(filter(None, (value, length)))))
 
@@ -225,7 +249,7 @@ def _weekday(value):
     token = re.sub(r"\s+", "", value).casefold()
     token = re.sub(r"^(星期|周|礼拜)", "", token)
     labels = ("一 mon monday", "二 tue tuesday", "三 wed wednesday", "四 thu thursday",
-              "五 fri friday", "六 sat saturday", "日 天 sun sunday")
+              "五 fri friday", "六 sat saturday", "日 天 七 sun sunday")
     for day, names in enumerate(labels, 1):
         if token == str(day) or token in names.split():
             return day
@@ -350,7 +374,8 @@ def _xlsx_sheet(book):
     for sheet in root.findall("{*}sheets/{*}sheet"):
         identifier = next((value for key, value in sheet.attrib.items() if key.endswith("}id")), None)
         if target := targets.get(identifier):
-            return target.lstrip("/") if target.startswith("/") else posixpath.normpath(posixpath.join("xl", target))
+            target = target.replace("\\", "/")
+            return posixpath.normpath(target.lstrip("/") if target.startswith("/") else posixpath.join("xl", target))
     raise ValueError(tr("planner.no_sheet"))
 
 
@@ -381,7 +406,7 @@ def _xlsx_rows(path):
                     row.extend([""] * max(0, column + 1 - len(row)))
                     kind = cell.get("t")
                     value = cell.findtext("{*}v", "")
-                    if kind == "s":
+                    if kind == "s" and value:
                         if not re.fullmatch(r"[0-9]+", value):
                             raise ValueError(tr("planner.bad_file"))
                         index = int(value)
@@ -414,7 +439,7 @@ def import_library(path, *, default_weeks=18):
 
 _EXAMPLE_ROWS = (
     ("北校区", "信息学院", "[CS101]计算思维", "", "3", "1", "1-8,10-16", "单周", "一", "1-2", "", "教学楼 A201", "45", "教师甲", "24级示例班"),
-    ("北校区", "信息学院", "[CS101]计算思维", "", "3", "1", "1-16", "每周", "三", "5", "2", "实验楼 B103", "45", "教师甲", "24级示例班"),
+    ("北校区", "信息学院", "[CS101]计算思维", "", "3", "1", "1-16", "每周", "三", "3", "2", "实验楼 B103", "45", "教师甲", "24级示例班"),
     ("北校区", "信息学院", "[CS101]计算思维", "", "3", "2", "1-16", "每周", "二", "3-4", "", "教学楼 A205", "40", "教师乙", "24级示例班+25级示例班"),
     ("南校区", "通识中心", "[GE201]视觉设计", "", "2", "1", "1-16", "双周", "一", "1-2", "", "教学楼 C104", "30", "教师丙", "2024示例班"),
     ("南校区", "通识中心", "[GE202]设计导论", "", "2", "1", "1-16", "单周", "一", "1-2", "", "教学楼 C105", "30", "教师丁", "2025示例班"),
