@@ -11,6 +11,8 @@ __pycache__/
 # Private schedules and machine-specific state
 /data/schedule.json
 /data/.schedule.json.*.tmp
+/data/course_planner.json
+/data/.course_planner.json.*.tmp
 /data/*.lock
 /data/window.ini
 

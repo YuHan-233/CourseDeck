@@ -18,7 +18,7 @@ from models import Course, Schedule, default_periods, make_semester
 from storage import export_csv, load_schedule
 from ui.course_dialog import CourseDialog
 from ui.desktop import set_frost
-from ui.main_window import LEFT, RIGHT, TOP, BOTTOM, MainWindow, RECORD_KIND_ROLE
+from ui.main_window import DATA_PAGE, TERM_PAGE, LEFT, RIGHT, TOP, BOTTOM, MainWindow, RECORD_KIND_ROLE
 from ui.settings_dialog import PeriodsDialog, SemesterDialog
 from ui.theme import apply_light_theme, colors, is_dark
 
@@ -228,7 +228,7 @@ class MainWindowTests(unittest.TestCase):
                 self.assertTrue(all(pair), key)
             fields = [{field for _, field, _, _ in Formatter().parse(value) if field} for value in pair]
             self.assertEqual(*fields, key)
-        for path in (ROOT / "ui").glob("*.py"):
+        for path in (*ROOT.joinpath("ui").glob("*.py"), ROOT / "planner.py"):
             with self.subTest(file=path.name):
                 for call in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
                     if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "tr"
@@ -323,7 +323,7 @@ class MainWindowTests(unittest.TestCase):
         window = self.window
         for width in (990, 1450):
             window.resize(width, 720)
-            for page in (2, 3):
+            for page in (TERM_PAGE, DATA_PAGE):
                 with self.subTest(width=width, page=page):
                     window.select_page(page)
                     self.app.processEvents()

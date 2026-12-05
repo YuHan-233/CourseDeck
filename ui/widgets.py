@@ -2,6 +2,7 @@
 
 import calendar
 from datetime import date, timedelta
+from functools import cache
 
 from PySide6.QtCore import QDate, QLocale, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QIconEngine, QPainter, QPainterPath, QPen, QPixmap
@@ -75,7 +76,14 @@ class IconLabel(QLabel):
 
 
 def icon(name, color, size=20):
-    return QIcon(_PaintedIconEngine(_draw_symbol, (name, color), 24, size))
+    return QIcon(_painted_icon(_draw_symbol, (name, color), 24, size)[0])
+
+
+@cache
+def _painted_icon(draw, args, units, limit):
+    # Keep the Python engine alive when Qt keeps a copy of the icon after a theme or style change.
+    engine = _PaintedIconEngine(draw, args, units, limit)
+    return QIcon(engine), engine
 
 
 def _draw_symbol(p, name, color):
@@ -106,6 +114,22 @@ def _draw_symbol(p, name, color):
         for y in (6, 12, 18):
             box(3.5, y - 1.5, 3, 3, .7)
             line(10, y, 20, y)
+    elif name == "planner":
+        box(3, 4, 18, 16, 3)
+        line(4, 9, 20, 9)
+        line(8, 12, 8, 17)
+        line(12, 12, 12, 15)
+        line(16, 14, 16, 17)
+    elif name == "upload":
+        line(12, 15, 12, 4)
+        line(8, 8, 12, 4, 16, 8)
+        line(4, 15, 4, 19, 5, 20, 19, 20, 20, 19, 20, 15)
+    elif name == "trash":
+        line(4, 7, 20, 7)
+        line(9, 7, 9, 4, 15, 4, 15, 7)
+        line(6, 7, 7, 19, 8, 20, 16, 20, 17, 19, 18, 7)
+        line(10, 11, 10.5, 16)
+        line(14, 11, 13.5, 16)
     elif name == "sliders":
         for y, x in ((6, 10), (12, 16), (18, 8)):
             line(3, y, x - 2, y)
@@ -178,7 +202,7 @@ def _draw_symbol(p, name, color):
 
 def brand_icon():
     palette = colors()
-    return QIcon(_PaintedIconEngine(_draw_brand, (palette["accent_solid"], palette["on_accent_solid"]), 32, 128))
+    return QIcon(_painted_icon(_draw_brand, (palette["accent_solid"], palette["on_accent_solid"]), 32, 128)[0])
 
 
 def _draw_brand(p, background, foreground):

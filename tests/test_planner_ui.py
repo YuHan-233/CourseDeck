@@ -1,0 +1,356 @@
+import unittest
+from datetime import date, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
+
+from PySide6.QtCore import QCoreApplication, QEvent, QMimeData, QPoint, QPointF, QTimer, QUrl, Qt
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QMouseEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QDialog, QFrame, QLabel, QListView
+
+from i18n import set_language, tr
+from models import Course, Schedule, make_semester
+from planner import Session, TeachingClass, example_library, load_planner, write_template
+from storage import load_schedule
+from ui.main_window import DATA_PAGE, LIST_PAGE, PLANNER_PAGE, TERM_PAGE, WEEK_PAGE, MainWindow
+from ui.planner_dialogs import ApplyDialog, DetailDialog, ExportDialog, ImportDialog, ManualClassDialog, PlannerDialog, SelectionDialog
+from ui.theme import is_dark
+
+
+class PlannerUiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        set_language("zh_CN")
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "schedule.json"
+        today = date.today()
+        self.semester = make_semester("第一学期", today - timedelta(days=today.weekday()), 14)
+        self.semester.periods = self.semester.periods[:12]
+        self.semester.courses = [
+            Course(name="正式课程", start_period=2, end_period=2, end_week=14),
+            Course(name="临时记录", kind="note", end_week=14),
+        ]
+        self.schedule = Schedule([self.semester], self.semester.id)
+        self.window = self.open_window(self.schedule)
+        self.page = self.window.planner
+        self.page._update_library(example_library().classes, append=False)
+        self.window.nav_buttons[PLANNER_PAGE].click()
+        self.app.processEvents()
+
+    def open_window(self, schedule):
+        window = MainWindow(schedule, self.path)
+        window.resize(840, 565)
+        window.show()
+        window.activateWindow()
+        self.app.processEvents()
+        self.addCleanup(self.dispose_window, window)
+        return window
+
+    def dispose_window(self, window):
+        window.geometry_timer.stop()
+        window.hide()
+        window.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
+
+    def drive_dialog(self, action, dialog_type, callback):
+        result = []
+        seen = []
+        timer = QTimer()
+        timer.setInterval(10)
+
+        def check():
+            dialog = self.app.activeModalWidget()
+            if dialog is None:
+                return
+            timer.stop()
+            seen.append(dialog)
+            try:
+                self.assertIsInstance(dialog, dialog_type)
+                callback(dialog)
+                self.assertFalse(dialog.isVisible(), "The dialog did not close")
+            except Exception as error:
+                result.append(error)
+                if isinstance(dialog, QDialog):
+                    dialog.reject()
+
+        timer.timeout.connect(check)
+        timer.start()
+        try:
+            action()
+        finally:
+            timer.stop()
+        self.app.processEvents()
+        if result:
+            raise result[0]
+        self.assertTrue(seen, f"{dialog_type.__name__} did not open")
+
+    def entry_index(self, code, section="001"):
+        for row, entry in enumerate(self.page.library_model.entries):
+            if (entry.item.code, entry.item.section) == (code, section):
+                return self.page.library_model.index(row)
+        self.fail(f"No class {code} {section} in the filtered model")
+
+    def click_class(self, code, section="001"):
+        index = self.entry_index(code, section)
+        view = self.page.library
+        entry = self.page.library_model.entries[index.row()]
+        view.scrollTo(index, QAbstractItemView.ScrollHint.PositionAtCenter)
+        self.app.processEvents()
+        point = view.itemDelegate().action_rect(view.visualRect(index), entry).center()
+        self.assertTrue(view.viewport().rect().contains(point))
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=point)
+        self.app.processEvents()
+
+    def hover_class(self, code):
+        index = self.entry_index(code)
+        view = self.page.library
+        view.scrollTo(index, QAbstractItemView.ScrollHint.PositionAtCenter)
+        self.app.processEvents()
+        point = view.visualRect(index).intersected(view.viewport().rect()).center()
+        event = QMouseEvent(QEvent.Type.MouseMove, QPointF(point), QPointF(view.viewport().mapToGlobal(point)),
+                            Qt.MouseButton.NoButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
+        self.app.sendEvent(view.viewport(), event)
+        self.app.processEvents()
+
+    def grade(self, value):
+        return next(item for item in self.page.grade_group.buttons() if item.property("grade") == value)
+
+    def test_navigation_shortcuts_geometry_and_widget_return(self):
+        self.assertEqual(self.window.pages.currentIndex(), PLANNER_PAGE)
+        self.assertTrue(self.window.add_button.isHidden())
+        self.assertEqual(self.window.title.text(), tr("main.course_planner"))
+        self.assertEqual(self.window.size().width(), 840)
+        self.assertEqual(self.window.size().height(), 565)
+        self.assertEqual(len(self.page.findChildren(QFrame, "contentCard")), 2)
+        left, right = self.page.splitter.sizes()
+        self.assertAlmostEqual(left / (left + right), .39, delta=.04)
+        self.assertGreater(self.page.library.viewport().height(), 110)
+        self.window.nav_buttons[PLANNER_PAGE].setFocus()
+        QTest.keyClick(self.window.nav_buttons[PLANNER_PAGE], Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
+        self.assertTrue(self.page.search.hasFocus())
+        self.assertTrue(self.window.planner_new_shortcut.isEnabled())
+        self.assertFalse(self.window.new_course_shortcut.isEnabled())
+        for index, key in ((LIST_PAGE, "main.course_list"), (TERM_PAGE, "main.term_periods"),
+                           (DATA_PAGE, "main.data_management"), (PLANNER_PAGE, "main.course_planner")):
+            self.window.nav_buttons[index].click()
+            self.assertEqual(self.window.title.text(), tr(key))
+        self.window.toggle_widget()
+        self.assertEqual(self.window.pages.currentIndex(), WEEK_PAGE)
+        self.window.toggle_widget()
+        self.assertEqual(self.window.pages.currentIndex(), PLANNER_PAGE)
+        self.assertEqual(self.window.size().width(), 840)
+
+    def test_selection_filters_and_clear_are_independent_across_plans(self):
+        self.grade("24级").click()
+        self.assertEqual(self.page.state.grade, "24级")
+        self.assertEqual(self.page.campus.count(), 3)
+        self.page.campus.setCurrentIndex(self.page.campus.findData("北校区"))
+        self.assertEqual(self.page.course.count(), 3)
+        self.page.course.setCurrentIndex(self.page.course.findData("计算思维"))
+        self.assertEqual(self.page.library_model.rowCount(), 2)
+        self.assertIn("2 个班", self.page.course.currentText())
+        self.click_class("CS101")
+        self.page.hide_same.setChecked(True)
+        self.assertEqual(self.page.library_model.rowCount(), 1)
+        self.assertIn("3", self.page.plan_stats.text())
+        self.page.plan_buttons[1].click()
+        self.assertEqual(self.page.library_model.rowCount(), 2)
+        self.click_class("CS101", "002")
+        self.assertEqual(self.page.state.selected[0].section, "002")
+        self.click_class("CS101", "002")
+        self.assertFalse(self.page.state.selected)
+        self.click_class("CS101", "002")
+        self.drive_dialog(self.page.clear_action.trigger, PlannerDialog, lambda dialog: dialog.save.click())
+        self.assertFalse(self.page.state.selected)
+        self.assertEqual(len(self.page.state.classes), 6)
+        self.page.plan_buttons[0].click()
+        self.assertEqual(self.page.state.selected[0].section, "001")
+        self.page.plan_buttons[2].click()
+        self.page.weekends.setChecked(True)
+        self.page.splitter.setSizes([470, 530])
+        self.page._save_ratio()
+        left, right = self.page.splitter.sizes()
+        restored_window = self.open_window(self.schedule)
+        restored_window.select_page(PLANNER_PAGE)
+        self.app.processEvents()
+        reopened = restored_window.planner
+        self.assertEqual(reopened.state.active_plan, 2)
+        self.assertEqual(reopened.state.grade, "24级")
+        self.assertTrue(reopened.weekends.isChecked())
+        restored_left, restored_right = reopened.splitter.sizes()
+        self.assertAlmostEqual(left / (left + right), restored_left / (restored_left + restored_right), delta=.02)
+
+    def test_hover_weekend_parity_lanes_and_exact_conflict_replacement(self):
+        canvas = self.page.grid.canvas
+        self.assertEqual(canvas.days, 5)
+        self.hover_class("GE203")
+        self.assertEqual(canvas.preview.code, "GE203")
+        self.assertEqual(canvas.days, 7)
+        self.assertEqual(len(canvas._preview_rects), 1)
+        self.app.sendEvent(self.page.library.viewport(), QEvent(QEvent.Type.Leave))
+        self.assertIsNone(canvas.preview)
+        self.assertEqual(canvas.days, 5)
+        self.click_class("CS101")
+        self.assertEqual(len(canvas.slots), 2)
+        self.click_class("GE201")
+        monday = [slot for slot in canvas.slots if slot.session.day == 1]
+        self.assertEqual(len(monday), 2)
+        self.assertLess(monday[0].geometry().right(), monday[1].geometry().left())
+        self.hover_class("GE202")
+        self.assertEqual(canvas.preview.code, "GE202")
+        self.assertEqual({hit.other.name for hit in canvas.preview_matches.conflicts}, {"计算思维"})
+        self.page.no_conflicts.setChecked(True)
+        self.assertNotIn("GE202", {entry.item.code for entry in self.page.library_model.entries})
+        self.assertIn("GE201", {entry.item.code for entry in self.page.library_model.entries})
+        self.page.no_conflicts.setChecked(False)
+
+        def check(dialog):
+            text = "\n".join(widget.text() for widget in dialog.findChildren(QLabel))
+            for part in ("计算思维", "001", "周一", "单周"):
+                self.assertIn(part, text)
+            dialog.save.click()
+
+        self.drive_dialog(lambda: self.click_class("GE202"), SelectionDialog, check)
+        self.assertEqual({item.code for item in self.page.state.selected}, {"GE201", "GE202"})
+        self.assertIsNone(canvas.preview)
+        self.click_class("GE203")
+        self.assertEqual(canvas.days, 7)
+        self.drive_dialog(next(slot for slot in canvas.slots if slot.item.code == "GE203").click,
+                          DetailDialog, lambda dialog: dialog.save.click())
+        self.assertEqual(canvas.days, 5)
+
+    def test_import_confirmation_manual_practice_and_export(self):
+        path = self.path.with_name("import.csv")
+        write_template(path)
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(path))])
+        action = Qt.DropAction.CopyAction
+        mouse = Qt.MouseButton.LeftButton
+        modifiers = Qt.KeyboardModifier.NoModifier
+        target = self.page.import_button
+        enter = QDragEnterEvent(QPoint(5, 5), action, mime, mouse, modifiers)
+        target.dragEnterEvent(enter)
+        self.assertTrue(enter.isAccepted())
+        drop = QDropEvent(QPointF(5, 5), action, mime, mouse, modifiers)
+        self.drive_dialog(lambda: target.dropEvent(drop), ImportDialog, lambda dialog: dialog.save.click())
+        self.assertTrue(drop.isAccepted())
+        self.assertEqual(len(self.page.state.classes), 6)
+
+        def enter(dialog):
+            dialog.fields["name"].setText("ART Workshop")
+            dialog.fields["code"].setText("ART101")
+            dialog.fields["section"].setText("7")
+            dialog.fields["credits"].setText("1.5")
+            dialog.sessions[0].location.setText("Lab 4")
+            dialog.save.click()
+
+        self.drive_dialog(self.page.manual_action.trigger, ManualClassDialog, enter)
+        self.page.search.setText("ART101 007")
+        self.assertEqual(self.page.library_model.rowCount(), 1)
+        self.click_class("ART101", "007")
+        self.assertTrue(self.page.practice_panel.isVisible())
+        self.assertIn("1.5", self.page.plan_stats.text())
+        self.assertFalse(self.page.grid.canvas.slots)
+        clipboard = Mock()
+        clipboard.ownsClipboard.return_value = False
+        clipboard.text.return_value = ""
+
+        def copy(dialog):
+            dialog.save.click()
+            self.assertTrue(dialog.isVisible())
+            self.assertEqual(dialog.error.text(), tr("planner.copy_failed"))
+            clipboard.ownsClipboard.return_value = True
+            dialog.save.click()
+
+        with patch("ui.planner_dialogs.QApplication.clipboard", return_value=clipboard):
+            self.drive_dialog(self.page.export_button.click, ExportDialog, copy)
+        self.assertEqual(clipboard.setText.call_count, 2)
+        copied = clipboard.setText.call_args.args[0]
+        for text in ("ART Workshop", "ART101", "007", "1.5", "Lab 4", tr("planner.practice")):
+            self.assertIn(text, copied)
+        target = self.path.with_name("plan.txt")
+        with patch("ui.planner_dialogs.QFileDialog.getSaveFileName", return_value=(str(target), "")):
+            self.drive_dialog(self.page.export_button.click, ExportDialog, lambda dialog: dialog._save_file())
+        self.assertIn("ART101", target.read_text(encoding="utf-8"))
+        self.assertEqual(self.window.toast.action_button.text(), tr("toast.open_folder"))
+
+    def test_apply_replace_expand_crop_new_term_and_keyboard_undo(self):
+        long = TeachingClass("扩展排课", code="EXT", section="001", credits="3", sessions=(
+            Session(7, 12, 15, (3, 5, 7, 18), "A201"),
+        ))
+        self.page._update_library((long,), append=True)
+        self.click_class("EXT")
+        self.click_class("PR101")
+
+        def apply_with(mode, *, expand=True):
+            def check(dialog):
+                dialog.mode.setCurrentIndex(dialog.mode.findData(mode))
+                self.assertFalse(dialog.range_field.isHidden())
+                dialog.range_choice.setCurrentIndex(dialog.range_choice.findData(expand))
+                dialog.save.click()
+            self.drive_dialog(self.page.apply_button.click, ApplyDialog, check)
+
+        def shortcut(key):
+            self.window.activateWindow()
+            self.app.processEvents()
+            self.page.apply_button.setFocus()
+            QTest.keyClick(self.page.apply_button, key, Qt.KeyboardModifier.ControlModifier)
+            self.app.processEvents()
+
+        apply_with("append", expand=False)
+        self.assertEqual(len(self.window.semester.periods), 12)
+        self.assertEqual([c.end_period for c in self.window.semester.courses if c.name == "扩展排课"], [12])
+        shortcut(Qt.Key.Key_Z)
+        self.assertEqual(load_schedule(self.path).active, self.semester)
+        apply_with("replace")
+        changed = load_schedule(self.path).active
+        self.assertEqual((len(changed.periods), changed.weeks), (15, 18))
+        self.assertNotIn("正式课程", [course.name for course in changed.courses])
+        self.assertIn("临时记录", [course.name for course in changed.courses])
+        self.assertNotIn("工程实践", [course.name for course in changed.courses])
+        self.assertEqual(len(load_planner(self.page.path)[0].selected), 2)
+        shortcut(Qt.Key.Key_Z)
+        self.assertEqual(load_schedule(self.path).active, self.semester)
+        apply_with("new")
+        added = load_schedule(self.path)
+        self.assertEqual(len(added.semesters), 2)
+        self.assertNotEqual(added.active_id, self.semester.id)
+        self.assertEqual({course.name for course in added.active.courses}, {"扩展排课"})
+        shortcut(Qt.Key.Key_Z)
+        self.assertEqual(load_schedule(self.path), self.schedule)
+        shortcut(Qt.Key.Key_Y)
+        self.assertEqual(load_schedule(self.path), added)
+
+    def test_themes_languages_and_virtualized_thousand_class_search(self):
+        library = tuple(TeachingClass(f"Class {i:04}", section="001", audience="2024示例班", unscheduled=True)
+                        for i in range(1200))
+        self.page._update_library(library, append=True)
+        self.assertIsInstance(self.page.library, QListView)
+        self.assertEqual(self.page.library_model.rowCount(), 1206)
+        self.page.library.scrollToBottom()
+        self.page.search.setText("Class 1199")
+        self.assertEqual(self.page.library_model.rowCount(), 1)
+        self.page.search.clear()
+        for mode in ("light", "dark", "system"):
+            self.window.set_theme_mode(mode)
+            self.app.processEvents()
+            if mode != "system":
+                self.assertEqual(is_dark(), mode == "dark")
+            self.assertFalse(self.window.grab().isNull())
+        self.window.toggle_language()
+        self.assertEqual(self.window.title.text(), "Course Planner")
+        self.assertEqual(self.page.search.placeholderText(), "Search courses, teachers, or sections")
+        self.assertEqual(self.grade("24级").text(), "Class of ’24")
+        QTest.qWait(30)
+        self.assertGreater(self.page.grade_scroller.horizontalScrollBar().maximum(), 0)
+        self.grade("other").click()
+        QTest.qWait(30)
+        self.assertGreater(self.page.grade_scroller.horizontalScrollBar().value(), 0)
+        self.window.toggle_language()
+        self.assertEqual(self.window.title.text(), "模拟选课")

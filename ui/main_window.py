@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from i18n import get_language, set_language, tr
-from models import COLORS, KINDS, PARITIES, Course, make_semester
+from models import COLORS, KINDS, PARITIES, Semester, make_semester
 from storage import (
     DEFAULT_PATH, export_backup, export_csv, import_backup, import_csv,
     save_schedule, write_csv_template,
@@ -26,6 +26,7 @@ from storage import (
 from ui.course_dialog import CourseDialog, _EditorDialog, confirm_removal
 from ui.desktop import DesktopLayer, set_frost, set_titlebar_theme
 from ui.next_class import NextClassCard
+from ui.planner_page import PlannerPage
 from ui.settings_dialog import PeriodsDialog, SemesterDialog
 from ui.theme import (
     DEFAULT_THEME, THEME_KEY, THEME_MODES, apply_application_theme, colors, course_colors, course_ink, is_dark,
@@ -36,7 +37,8 @@ from ui.widget_controls import WidgetControlDock, WidgetControls, WidgetResizeHa
 from ui.widgets import IconLabel, MiniCalendar, brand_icon, button, icon, tint_button
 
 
-PAGES = ("main.weekly_schedule", "main.course_list", "main.term_periods", "main.data_management")
+PAGES = ("main.weekly_schedule", "main.course_list", "main.course_planner", "main.term_periods", "main.data_management")
+WEEK_PAGE, LIST_PAGE, PLANNER_PAGE, TERM_PAGE, DATA_PAGE = range(len(PAGES))
 LIST_HEADERS = ("name", "time", "location", "teacher", "weeks", "type")
 RECORD_KIND_ROLE = Qt.ItemDataRole.UserRole + 1
 RECORD_KIND_COLORS = {"course": "sky_blue", "event": "coral_orange", "note": "mist_blue"}
@@ -50,9 +52,13 @@ LEFT, TOP, RIGHT, BOTTOM = Qt.Edge.LeftEdge, Qt.Edge.TopEdge, Qt.Edge.RightEdge,
 
 @dataclass
 class _CourseChange:
-    semester_id: str
-    before: list[Course]
-    after: list[Course]
+    before: Semester | None
+    after: Semester
+    previous_active_id: str
+
+    @property
+    def semester_id(self):
+        return self.after.id
 
 
 class _WidgetSurface(QWidget):
@@ -233,6 +239,8 @@ class MainWindow(QMainWindow):
         self.body_layout.addWidget(self.pages, 1)
         self.pages.addWidget(self.build_week())
         self.pages.addWidget(self.build_list())
+        self.planner = PlannerPage(self)
+        self.pages.addWidget(self.planner)
         self.pages.addWidget(self.build_settings())
         self.pages.addWidget(self.build_data())
         self.toast = Toast(self.base)
@@ -289,8 +297,8 @@ class MainWindow(QMainWindow):
         layout.addWidget(branding)
         self.nav_buttons = []
         self.nav_groups = []
-        for index, symbol in enumerate(("calendar", "list", "sliders", "folder")):
-            if index in (0, 2):
+        for index, symbol in enumerate(("calendar", "list", "planner", "sliders", "folder")):
+            if index in (WEEK_PAGE, TERM_PAGE):
                 layout.addSpacing(19 if index == 0 else 15)
                 group = label("", "navGroup")
                 self.nav_groups.append(group)
@@ -595,14 +603,17 @@ class MainWindow(QMainWindow):
     def select_page(self, index):
         self.pages.setCurrentIndex(index)
         self.title.setText(tr(PAGES[index]))
-        self.add_button.setVisible(index in (0, 1))
+        self.add_button.setVisible(index in (WEEK_PAGE, LIST_PAGE))
         for i, item in enumerate(self.nav_buttons):
             item.setChecked(i == index)
             tint_button(item)
         self.update_subtitle()
+        if index == PLANNER_PAGE:
+            self.planner.on_enter()
 
     def build_shortcuts(self):
         self.new_course_shortcut = QShortcut(QKeySequence("Ctrl+N"), self, activated=self.add_course)
+        self.planner_new_shortcut = QShortcut(QKeySequence("Ctrl+N"), self, activated=self.planner.open_manual_class)
         for sequence, callback in (
             ("Ctrl+F", self.focus_search), ("Ctrl+T", self.go_today),
             ("Alt+Left", lambda: self.set_week(self.week - 1)), ("Alt+Right", lambda: self.set_week(self.week + 1)),
@@ -629,11 +640,13 @@ class MainWindow(QMainWindow):
         editing = isinstance(focused, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox))
         adjusting = isinstance(focused, (QComboBox, QAbstractSlider))
         navigation_allowed = not (editing or adjusting)
+        page = self.pages.currentIndex()
         for shortcut in self.week_shortcuts:
-            shortcut.setEnabled(navigation_allowed and self.pages.currentIndex() == 0)
-        self.today_shortcut.setEnabled(navigation_allowed)
+            shortcut.setEnabled(navigation_allowed and page == WEEK_PAGE)
+        self.today_shortcut.setEnabled(navigation_allowed and page != PLANNER_PAGE)
         can_edit = not self.table.read_only
-        self.new_course_shortcut.setEnabled(can_edit)
+        self.new_course_shortcut.setEnabled(can_edit and page != PLANNER_PAGE)
+        self.planner_new_shortcut.setEnabled(page == PLANNER_PAGE)
         self.undo_shortcut.setEnabled(can_edit and bool(self._undo) and not editing)
         self.redo_shortcut.setEnabled(can_edit and bool(self._redo) and not editing)
 
@@ -641,9 +654,13 @@ class MainWindow(QMainWindow):
         if self.widget_mode:
             self.toggle_widget()
         if not self.widget_mode:
-            self.select_page(1)
-            self.search.setFocus(Qt.FocusReason.ShortcutFocusReason)
-            self.search.selectAll()
+            if self.pages.currentIndex() == PLANNER_PAGE:
+                search = self.planner.search
+            else:
+                self.select_page(LIST_PAGE)
+                search = self.search
+            search.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            search.selectAll()
 
     def retranslate(self):
         self.setWindowTitle(tr("app.title"))
@@ -712,11 +729,12 @@ class MainWindow(QMainWindow):
             handle.retranslate()
         self.refresh_controls()
         self.refresh_list()
+        self.planner.retranslate()
         self.select_page(self.pages.currentIndex())
 
     def update_subtitle(self):
         page = self.pages.currentIndex()
-        if page == 0:
+        if page == WEEK_PAGE:
             start = self.semester.week_start(self.week)
             end = start + timedelta(days=6)
             count = sum(c.occurs(self.week) and c.kind == "course" for c in self.semester.courses)
@@ -725,11 +743,13 @@ class MainWindow(QMainWindow):
             end_text = tr(end_key, year=end.year, month=end.month, day=end.day)
             subtitle = tr("main.week_summary.one" if count == 1 else "main.week_summary",
                           start=start_text, end=end_text, count=count)
-        elif page == 1:
+        elif page == LIST_PAGE:
             count = len(self.semester.courses)
             subtitle = tr("main.list_summary.one" if count == 1 else "main.list_summary",
                           term=self.semester.name, count=count)
-        elif page == 2:
+        elif page == PLANNER_PAGE:
+            subtitle = tr("planner.subtitle")
+        elif page == TERM_PAGE:
             subtitle = self.semester.name
         else:
             subtitle = tr("main.data_summary")
@@ -741,6 +761,7 @@ class MainWindow(QMainWindow):
         self.refresh_controls()
         self.show_week()
         self.refresh_list()
+        self.planner.update_semester()
 
     def refresh_controls(self):
         self.term_combo.clear()
@@ -804,7 +825,7 @@ class MainWindow(QMainWindow):
 
     def set_week(self, week, selected_day=None):
         self.week = max(1, min(week, self.semester.weeks))
-        self.select_page(0)
+        self.select_page(WEEK_PAGE)
         self.show_week(selected_day)
 
     def go_today(self):
@@ -941,21 +962,33 @@ class MainWindow(QMainWindow):
         return True
 
     def commit(self, candidate, *, reset_week=False, track_courses=False):
-        before = self.semester if track_courses else None
-        if before is not None and before.courses == candidate.active.courses:
+        if track_courses and candidate == self.schedule:
             return True
+        active_id = self.schedule.active_id
+        before = next((term for term in self.schedule.semesters if term.id == candidate.active_id), None) if track_courses else None
         if not self.save(candidate):
             self.refresh()
             return False
-        if before is not None:
+        if track_courses:
             self.clear_undo_notice()
-            self._undo.append(_CourseChange(before.id, deepcopy(before.courses), deepcopy(self.semester.courses)))
+            self._undo.append(_CourseChange(deepcopy(before), deepcopy(self.semester), active_id))
             self._redo.clear()
             self.update_shortcuts()
         if reset_week:
             self.week = self.current_week()
         self.refresh()
         return True
+
+    def apply_planner_semester(self, semester, count):
+        candidate = deepcopy(self.schedule)
+        new_term = semester.id != candidate.active_id
+        if new_term:
+            candidate.semesters.append(semester)
+            candidate.active_id = semester.id
+        else:
+            candidate.semesters = [semester if term.id == semester.id else term for term in candidate.semesters]
+        if self.commit(candidate, reset_week=new_term, track_courses=True):
+            self.show_notice("planner.applied", count=count, term=semester.name, undo=True)
 
     def undo_course_change(self):
         if not self.table.read_only:
@@ -970,10 +1003,30 @@ class MainWindow(QMainWindow):
             return
         change = source[-1]
         candidate = deepcopy(self.schedule)
-        semester = next(term for term in candidate.semesters if term.id == change.semester_id)
-        semester.courses = deepcopy(change.before if undo else change.after)
-        switched_semester = change.semester_id != self.schedule.active_id
-        candidate.active_id = change.semester_id
+        if change.before is None and undo and len(candidate.semesters) > 1:
+            candidate.semesters = [term for term in candidate.semesters if term.id != change.semester_id]
+            remaining = {term.id for term in candidate.semesters}
+            if change.previous_active_id in remaining:
+                candidate.active_id = change.previous_active_id
+            elif candidate.active_id not in remaining:
+                candidate.active_id = candidate.semesters[0].id
+        else:
+            candidate.active_id = change.semester_id
+            if change.before is None:
+                existing = next((term for term in candidate.semesters if term.id == change.semester_id), None)
+                if existing is None:
+                    candidate.semesters.append(deepcopy(change.after))
+                else:
+                    existing.courses = [] if undo else deepcopy(change.after.courses)
+            else:
+                previous, desired = (change.after, change.before) if undo else (change.before, change.after)
+                semester = candidate.active
+                semester.courses = deepcopy(desired.courses)
+                if previous.weeks != desired.weeks and semester.weeks == previous.weeks:
+                    semester.weeks = desired.weeks
+                if previous.periods != desired.periods and semester.periods == previous.periods:
+                    semester.periods = deepcopy(desired.periods)
+        switched_semester = candidate.active_id != self.schedule.active_id
         if self.commit(candidate, reset_week=switched_semester):
             destination.append(source.pop())
             self.update_shortcuts()
@@ -1339,6 +1392,7 @@ class MainWindow(QMainWindow):
             editor.apply_theme()
         self.table.apply_theme()
         self.refresh_list()
+        self.planner.apply_theme()
         self.base.update()
         if self.isVisible():
             self.apply_native_theme()
@@ -1516,7 +1570,7 @@ class MainWindow(QMainWindow):
             self._normal_geometry = self.saveGeometry()
             self._normal_flags = self.windowFlags()
             self._normal_page = self.pages.currentIndex()
-            self.select_page(0)
+            self.select_page(WEEK_PAGE)
         else:
             try:
                 self.layer.detach()
