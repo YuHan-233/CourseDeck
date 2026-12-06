@@ -5,7 +5,9 @@ from dataclasses import dataclass, replace
 from html import escape
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QRect, QRectF, QSignalBlocker, QSize, QTimer, Qt, Signal
+from PySide6.QtCore import (
+    QAbstractListModel, QEvent, QModelIndex, QPersistentModelIndex, QRect, QRectF, QSignalBlocker, QSize, QTimer, Qt, Signal,
+)
 from PySide6.QtGui import QColor, QCursor, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel,
@@ -68,7 +70,7 @@ def _scroller(widget):
     area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     SmoothScroll(area, step_per_line=26, step_bounds=(70, 90), orientation=Qt.Orientation.Horizontal)
     area.setWidget(widget)
-    area.setFixedHeight(39)
+    area.setFixedHeight(41)
     return area
 
 
@@ -266,9 +268,11 @@ class _LibraryView(QListView):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setResizeMode(QListView.ResizeMode.Adjust)
         self.smooth_scroll = SmoothScroll(self, step_per_line=28, step_bounds=(72, 96), orientation=Qt.Orientation.Vertical)
-        self._hover_settle = QTimer(self, singleShot=True, interval=100)
+        self._hover_settle = QTimer(self, singleShot=True, interval=70)
         self._hover_settle.timeout.connect(self._refresh_hover)
+        self.smooth_scroll.settled.connect(self._refresh_hover)
         self._hover_point = None
+        self._hover_index = QPersistentModelIndex()
         self.setItemDelegate(_ClassDelegate(self))
         self.doubleClicked.connect(lambda index: self.details_requested.emit(index.data(_CLASS_ROW)))
 
@@ -277,43 +281,62 @@ class _LibraryView(QListView):
         point = event.position().toPoint()
         moved = point != self._hover_point
         self._hover_point = point
-        if not self.smooth_scroll.is_animating and (moved or not self._hover_settle.isActive()):
+        if self.smooth_scroll.is_animating or (self._hover_settle.isActive() and not moved):
+            self._check_wheel_hover(point)
+        else:
             self._hover_settle.stop()
             self._update_hover(point)
 
     def _update_hover(self, point):
         index = self.indexAt(point)
+        self._hover_index = QPersistentModelIndex(index)
+        self._update_hover_cursor(index, point)
+        self.hovered.emit(index.data(_CLASS_ROW))
+
+    def _update_hover_cursor(self, index, point):
         entry = index.data(_CLASS_ROW)
         if entry is not None and self.itemDelegate().action_rect(self.visualRect(index), entry).contains(point):
             self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
         else:
             self.viewport().unsetCursor()
-        self.hovered.emit(entry)
+
+    def _clear_hover(self):
+        self.viewport().unsetCursor()
+        if self._hover_index.isValid():
+            self._hover_index = QPersistentModelIndex()
+            self.hovered.emit(None)
+
+    def _check_wheel_hover(self, point):
+        if self._hover_index.isValid():
+            index = self.indexAt(point)
+            if self._hover_index == index:
+                self._update_hover_cursor(index, point)
+            else:
+                self._clear_hover()
 
     def viewportEvent(self, event):
         if event.type() in (QEvent.Type.Hide, QEvent.Type.Leave):
             self._hover_settle.stop()
             self._hover_point = None
-            self.viewport().unsetCursor()
-            self.hovered.emit(None)
+            self._clear_hover()
         return super().viewportEvent(event)
 
     def scrollContentsBy(self, dx, dy):
         super().scrollContentsBy(dx, dy)
         if self.smooth_scroll.is_wheel_write:
-            already_settling = self._hover_settle.isActive()
-            self._hover_settle.start()
-            if not already_settling:
-                self.viewport().unsetCursor()
-                self.hovered.emit(None)
+            if self.smooth_scroll.is_animating:
+                self._hover_settle.stop()
+            else:
+                self._hover_settle.start()
+            if self.viewport().underMouse():
+                self._check_wheel_hover(self.viewport().mapFromGlobal(QCursor.pos()))
+            else:
+                self._clear_hover()
         elif not self._hover_settle.isActive():
             self._refresh_hover()
 
     def _refresh_hover(self):
-        if self.smooth_scroll.is_animating:
-            self._hover_settle.start()
-            return
-        if self.viewport().underMouse():
+        if not self.smooth_scroll.is_animating and self.viewport().underMouse():
             self._update_hover(self.viewport().mapFromGlobal(QCursor.pos()))
 
     def scrollTo(self, index, hint=QAbstractItemView.ScrollHint.EnsureVisible):
@@ -324,6 +347,7 @@ class _LibraryView(QListView):
     def reset(self):
         self.smooth_scroll.cancel()
         self._hover_settle.stop()
+        self._clear_hover()
         super().reset()
 
     def mouseReleaseEvent(self, event):

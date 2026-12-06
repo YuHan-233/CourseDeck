@@ -164,6 +164,30 @@ class PlannerUiTests(unittest.TestCase):
         self.assertFalse(self.wheel(view.viewport()))
         self.assertFalse(view.smooth_scroll.is_animating)
 
+    def test_list_wheel_keeps_advancing_during_an_eight_millisecond_burst(self):
+        view = self.page.library
+        bar = view.verticalScrollBar()
+        samples = []
+        burst = QTimer(self.window, interval=8, timerType=Qt.TimerType.PreciseTimer)
+
+        def feed_wheel():
+            samples.append(bar.value())
+            self.wheel(view.viewport(), angle=QPoint(0, -60))
+            if len(samples) == 9:
+                burst.stop()
+
+        burst.timeout.connect(feed_wheel)
+        with patch.object(QApplication, "wheelScrollLines", return_value=3):
+            burst.start()
+            QTest.qWait(150)
+            burst.stop()
+        self.assertEqual(len(samples), 9)
+        self.assertGreaterEqual(len(set(samples)), 4)
+        self.assertGreater(samples[-1], 42)
+        QTest.qWait(250)
+        self.assertEqual(bar.value(), min(9 * 42, bar.maximum()))
+        self.assertFalse(view.smooth_scroll.is_animating)
+
     def test_pixel_wheel_interrupts_angle_animation_and_uses_pixel_distance(self):
         view = self.page.library
         bar = view.verticalScrollBar()
@@ -194,6 +218,29 @@ class PlannerUiTests(unittest.TestCase):
         left.setValue(0)
         self.assertTrue(self.wheel(grid.header, pixel=QPoint(-11, -7)))
         self.assertEqual((left.value(), top.value()), (11, 79))
+
+    def test_grid_horizontal_scrollbar_drag_preserves_vertical_wheel_motion(self):
+        grid = self.page.grid
+        left, top = grid.horizontalScrollBar(), grid.verticalScrollBar()
+        grid.canvas.setMinimumWidth(grid.viewport().width() + 300)
+        self.app.processEvents()
+        with patch.object(QApplication, "wheelScrollLines", return_value=3):
+            self.assertTrue(self.wheel(grid.header))
+            self.assertTrue(self.wheel(grid.header, shift=True))
+        left.setValue(10)
+        self.assertTrue(grid.smooth_scroll.is_animating)
+        thumb = self.scrollbar_part(left, QStyle.SubControl.SC_ScrollBarSlider)
+        QTest.mousePress(left, Qt.MouseButton.LeftButton, pos=thumb.center())
+        self.assertTrue(left.isSliderDown())
+        self.assertTrue(grid.smooth_scroll.is_animating)
+        end = thumb.center() + QPoint(15, 0)
+        QTest.mouseMove(left, end)
+        QTest.mouseRelease(left, Qt.MouseButton.LeftButton, pos=end)
+        dragged = left.value()
+        self.assertGreater(dragged, 10)
+        QTest.qWait(230)
+        self.assertEqual((left.value(), top.value()), (dragged, 72))
+        self.assertFalse(grid.smooth_scroll.is_animating)
 
     def test_list_wheel_yields_to_native_and_programmatic_scrolls(self):
         view = self.page.library
@@ -232,27 +279,52 @@ class PlannerUiTests(unittest.TestCase):
         QTest.qWait(230)
         self.assertEqual(bar.value(), stopped)
 
-    def test_list_wheel_defers_preview_until_the_pointer_settles(self):
+    def test_list_wheel_refreshes_cross_card_preview_in_the_settled_frame(self):
         view = self.page.library
         viewport = view.viewport()
         self.hover_class("GE203")
-        self.assertEqual(self.page.grid.canvas.days, 7)
-        point = viewport.rect().center()
+        canvas = self.page.grid.canvas
+        self.assertEqual(canvas.days, 7)
+        point = view.visualRect(self.entry_index("GE203")).intersected(viewport.rect()).center()
         seen = QSignalSpy(view.hovered)
+        previews_at_settle = []
+        view.smooth_scroll.settled.connect(lambda: previews_at_settle.append(canvas.preview))
         with (patch.object(viewport, "underMouse", return_value=True),
               patch("ui.planner_page.QCursor.pos", return_value=viewport.mapToGlobal(point))):
-            self.assertTrue(self.wheel(viewport, angle=QPoint(0, 120), pos=point))
-            QTest.qWait(85)
+            self.assertTrue(self.wheel(viewport, angle=QPoint(0, 240), pos=point))
+            QTest.qWait(90)
             self.assertEqual(seen.count(), 1)
-            self.assertIsNone(self.page.grid.canvas.preview)
-            self.assertEqual(self.page.grid.canvas.days, 5)
-            QTest.qWait(235)
+            self.assertIsNone(canvas.preview)
+            self.assertEqual(canvas.days, 5)
+            QTest.qWait(160)
         self.assertEqual(seen.count(), 2)
         expected = self.page.library_model.entries[view.indexAt(point).row()]
         self.assertEqual(seen.at(1)[0], expected)
-        self.assertEqual(self.page.grid.canvas.preview, expected.item)
+        self.assertEqual(previews_at_settle, [expected.item])
+        self.assertEqual(canvas.preview, expected.item)
         self.hover_class("GE203")
-        self.assertEqual(self.page.grid.canvas.days, 7)
+        self.assertEqual(canvas.days, 7)
+
+    def test_list_wheel_keeps_preview_while_the_pointer_stays_on_the_same_card(self):
+        view = self.page.library
+        viewport = view.viewport()
+        self.hover_class("GE203")
+        canvas = self.page.grid.canvas
+        preview = canvas.preview
+        point = view.visualRect(self.entry_index("GE203")).intersected(viewport.rect()).center()
+        seen = QSignalSpy(view.hovered)
+        with (patch.object(viewport, "underMouse", return_value=True),
+              patch("ui.planner_page.QCursor.pos", return_value=viewport.mapToGlobal(point))):
+            self.assertTrue(self.wheel(viewport, angle=QPoint(0, 12), pos=point))
+            QTest.qWait(120)
+            self.assertEqual(canvas.preview, preview)
+            self.assertEqual(seen.count(), 1)
+            self.assertTrue(self.wheel(viewport, pixel=QPoint(0, 3), pos=point))
+            self.assertEqual(seen.count(), 1)
+            self.assertEqual(canvas.preview, preview)
+            QTest.qWait(100)
+        self.assertEqual(seen.count(), 2)
+        self.assertEqual([seen.at(i)[0].item for i in range(seen.count())], [preview, preview])
 
     def test_navigation_shortcuts_geometry_and_widget_return(self):
         self.assertEqual(self.window.pages.currentIndex(), PLANNER_PAGE)
@@ -493,13 +565,17 @@ class PlannerUiTests(unittest.TestCase):
             self.window.set_theme_mode(mode)
             self.app.processEvents()
             for area, pill in strips:
+                self.assertEqual(area.height(), 41)
                 self.assertEqual(pill.height(), 27)
                 self.assertLess(pill.mapTo(area.viewport(), pill.rect().bottomLeft()).y(), area.viewport().height())
             for bar in bars:
                 self.assertIsInstance(bar, AnimatedScrollBar)
                 self.assertTrue(bar.isVisible())
                 thumb = self.scrollbar_part(bar, QStyle.SubControl.SC_ScrollBarSlider)
+                groove = self.scrollbar_part(bar, QStyle.SubControl.SC_ScrollBarGroove)
                 horizontal = bar.orientation() == Qt.Orientation.Horizontal
+                self.assertEqual((groove.left(), groove.right()) if horizontal else (groove.top(), groove.bottom()),
+                                 (2, (bar.width() if horizontal else bar.height()) - 3))
                 self.assertGreaterEqual(thumb.width() if horizontal else thumb.height(), 28)
                 self.assertEqual(bar.height() if horizontal else bar.width(), 10 if horizontal else 12)
                 image = bar.grab().toImage()

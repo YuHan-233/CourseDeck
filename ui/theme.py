@@ -220,10 +220,13 @@ def app_stylesheet() -> str:
     QCalendarWidget QToolButton:hover {{ background: {c['accent_soft']}; color: {c['accent']}; }}
     QCalendarWidget QAbstractItemView {{ background: {c['surface']}; alternate-background-color: {c['header']};
         selection-background-color: {c['accent_solid']}; selection-color: {c['on_accent_solid']}; }}
+    QAbstractScrollArea::corner {{ background: transparent; }}
     QScrollBar:vertical {{ width: 8px; background: {c['surface']}; margin: 0; }}
     QScrollBar:horizontal {{ height: 8px; background: {c['surface']}; margin: 0; }}
     QScrollBar::handle:vertical, QScrollBar::handle:horizontal {{ background: {c['divider']};
         border-radius: 3px; min-height: 24px; min-width: 24px; }}
+    QScrollBar::handle:hover {{ background: {c['hint']}; }}
+    QScrollBar::handle:pressed {{ background: {c['accent']}; }}
     QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
     QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
     """

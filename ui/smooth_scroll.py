@@ -1,6 +1,9 @@
 """Planner scrollbars and pixel-based wheel scrolling for Qt scroll areas."""
 
-from PySide6.QtCore import QEasingCurve, QEvent, QObject, QRectF, QSignalBlocker, QTimer, Qt, QVariantAnimation, Signal
+from dataclasses import dataclass
+from math import exp
+
+from PySide6.QtCore import QEasingCurve, QElapsedTimer, QEvent, QObject, QRectF, QTimer, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QApplication, QScrollBar, QStyle, QStyleOptionSlider
 
@@ -9,9 +12,10 @@ from ui.theme import colors
 
 _HORIZONTAL = Qt.Orientation.Horizontal
 _VERTICAL = Qt.Orientation.Vertical
-_RUNNING = QVariantAnimation.State.Running
-_SCROLL_KEYS = (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Left, Qt.Key.Key_Right,
-                Qt.Key.Key_PageUp, Qt.Key.Key_PageDown, Qt.Key.Key_Home, Qt.Key.Key_End)
+_HORIZONTAL_KEYS = (Qt.Key.Key_Left, Qt.Key.Key_Right)
+_VERTICAL_KEYS = (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown,
+                  Qt.Key.Key_Home, Qt.Key.Key_End)
+_WHEEL_RESPONSE_NS = 31_000_000
 
 
 class AnimatedScrollBar(QScrollBar):
@@ -26,8 +30,8 @@ class AnimatedScrollBar(QScrollBar):
     def __init__(self, orientation, parent):
         super().__init__(orientation, parent)
         self.setStyleSheet("""
-            QScrollBar:vertical { width: 12px; }
-            QScrollBar:horizontal { height: 10px; }
+            QScrollBar:vertical { width: 12px; margin: 2px 0; }
+            QScrollBar:horizontal { height: 10px; margin: 0 2px; }
             QScrollBar { background: transparent; }
             QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
             QScrollBar::handle:vertical { min-height: 28px; }
@@ -131,8 +135,17 @@ class AnimatedScrollBar(QScrollBar):
         painter.drawRoundedRect(box, radius, radius)
 
 
+@dataclass
+class _WheelMotion:
+    position: float
+    target: float
+    updated_at: int
+
+
 class SmoothScroll(QObject):
     """Animate discrete wheel input and yield immediately to direct scroll input."""
+
+    settled = Signal()
 
     def __init__(self, area, *, step_per_line, step_bounds, orientation=None):
         super().__init__(area)
@@ -140,8 +153,12 @@ class SmoothScroll(QObject):
         self._step_per_line = step_per_line
         self._step_bounds = step_bounds
         self._bars = {}
-        self._animations = {}
+        self._motions = {}
         self._wheel_write = None
+        self._clock = QElapsedTimer()
+        self._clock.start()
+        self._frame = QTimer(self, interval=16, timerType=Qt.TimerType.PreciseTimer)
+        self._frame.timeout.connect(self._advance)
         area.installEventFilter(self)
         area.viewport().installEventFilter(self)
         orientations = (orientation,) if orientation is not None else (_HORIZONTAL, _VERTICAL)
@@ -152,33 +169,48 @@ class SmoothScroll(QObject):
             else:
                 area.setVerticalScrollBar(bar)
             self._bars[orientation] = bar
-            animation = QVariantAnimation(self)
-            animation.setDuration(185)
-            animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-            animation.valueChanged.connect(lambda value, current=bar: self._set_wheel_value(current, round(value)))
-            self._animations[bar] = animation
             bar.installEventFilter(self)
-            bar.rangeChanged.connect(self.cancel)
-            bar.sliderPressed.connect(self.cancel)
-            bar.actionTriggered.connect(self.cancel)
-            bar.value_requested.connect(self.cancel)
+            bar.rangeChanged.connect(lambda minimum, maximum, current=bar: self.cancel(current))
+            bar.sliderPressed.connect(lambda current=bar: self.cancel(current))
+            bar.actionTriggered.connect(lambda action, current=bar: self.cancel(current))
+            bar.value_requested.connect(lambda current=bar: self.cancel(current))
             bar.valueChanged.connect(lambda value, current=bar: self._value_changed(current, value))
 
     @property
     def is_animating(self):
-        return any(animation.state() == _RUNNING for animation in self._animations.values())
+        return bool(self._motions)
 
     @property
     def is_wheel_write(self):
         return self._wheel_write is not None
 
-    def cancel(self):
-        for animation in self._animations.values():
-            animation.stop()
+    def cancel(self, bar=None):
+        if bar is None:
+            self._motions.clear()
+        else:
+            self._motions.pop(bar, None)
+        if not self._motions:
+            self._frame.stop()
+
+    def _advance(self):
+        now = self._clock.nsecsElapsed()
+        for bar, motion in tuple(self._motions.items()):
+            if self._motions.get(bar) is not motion:
+                continue
+            target = motion.target
+            decay = exp((motion.updated_at - now) / _WHEEL_RESPONSE_NS)
+            motion.position = target + (motion.position - target) * decay
+            motion.updated_at = now
+            arrived = abs(target - motion.position) < .5
+            self._set_wheel_value(bar, round(target if arrived else motion.position))
+            if arrived and self._motions.get(bar) is motion and motion.target == target:
+                self.cancel(bar)
+                if not self._motions:
+                    self.settled.emit()
 
     def _value_changed(self, bar, value):
         if self._wheel_write != (bar, value):
-            self.cancel()
+            self.cancel(bar)
 
     def _set_wheel_value(self, bar, value):
         self._wheel_write = (bar, value)
@@ -189,22 +221,23 @@ class SmoothScroll(QObject):
 
     def eventFilter(self, watched, event):
         kind = event.type()
+        bar = watched if isinstance(watched, AnimatedScrollBar) else None
         if kind == QEvent.Type.Wheel and watched is not self.parent():
-            bar = watched if isinstance(watched, AnimatedScrollBar) else None
             self.wheel(event, bar)
             # Skip the viewport's default wheel handling while allowing ignored events to bubble.
             return True
         if kind in (QEvent.Type.Hide, QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick):
-            self.cancel()
-        elif kind == QEvent.Type.KeyPress and event.key() in _SCROLL_KEYS:
-            self.cancel()
+            self.cancel(bar)
+        elif kind == QEvent.Type.KeyPress:
+            if event.key() in _HORIZONTAL_KEYS and _HORIZONTAL in self._bars:
+                self.cancel(bar or self._bars[_HORIZONTAL])
+            elif event.key() in _VERTICAL_KEYS and _VERTICAL in self._bars:
+                self.cancel(bar or self._bars[_VERTICAL])
         return False
 
     def wheel(self, event, source_bar=None):
         pixel = event.pixelDelta()
         precise = not pixel.isNull()
-        if precise:
-            self.cancel()
         delta = pixel if precise else event.angleDelta()
         x, y = delta.x(), delta.y()
         if self._orientation == _VERTICAL:
@@ -224,32 +257,31 @@ class SmoothScroll(QObject):
         if bar.isSliderDown():
             return False
         current = bar.value()
-        animation = self._animations[bar]
-        running = animation.state() == _RUNNING
-        base = animation.endValue() if running else current
         if precise:
-            distance = delta
-        else:
-            lines = QApplication.wheelScrollLines()
-            if lines <= 0:
+            self.cancel(bar)
+            target = min(bar.maximum(), max(bar.minimum(), current - delta))
+            if target == current:
                 return False
-            minimum, maximum = self._step_bounds
-            step = min(maximum, max(minimum, lines * self._step_per_line))
-            distance = delta * step / 120
-        target = min(bar.maximum(), max(bar.minimum(), base - distance))
-        if target == base:
-            return running and current != round(target)
-        if round(target) == current:
-            animation.stop()
-            return running
-        if precise:
             self._set_wheel_value(bar, target)
+            return True
+
+        lines = QApplication.wheelScrollLines()
+        if lines <= 0:
+            return False
+        minimum, maximum = self._step_bounds
+        step = min(maximum, max(minimum, lines * self._step_per_line))
+        motion = self._motions.get(bar)
+        base = motion.target if motion is not None else current
+        target = min(bar.maximum(), max(bar.minimum(), base - delta * step / 120))
+        if target == base:
+            return motion is not None and current != round(target)
+        if motion is not None:
+            # Keep the current position and frame clock while the user adds input.
+            motion.target = target
+        elif round(target) == current:
+            return False
         else:
-            animation.stop()
-            # Updating QVariantAnimation's endpoints can emit valueChanged before start().
-            with QSignalBlocker(animation):
-                animation.setStartValue(float(current))
-                animation.setEndValue(float(target))
-                animation.setCurrentTime(0)
-            animation.start()
+            self._motions[bar] = _WheelMotion(float(current), target, self._clock.nsecsElapsed())
+            if not self._frame.isActive():
+                self._frame.start()
         return True
