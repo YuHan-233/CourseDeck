@@ -2,11 +2,17 @@
 
 [简体中文](#简体中文) | [English](#english)
 
-[**Windows x64 便携版 v1.0.0 / Windows x64 Portable v1.0.0**](https://github.com/YuHan-233/CourseDeck/releases/download/v1.0.0/CourseDeck-Windows-x64-v1.0.0.exe) · [发行说明 / Release notes](https://github.com/YuHan-233/CourseDeck/releases/tag/v1.0.0)
+[**Windows x64 便携版 v1.1.0 / Windows x64 Portable v1.1.0**](https://github.com/YuHan-233/CourseDeck/releases/download/v1.1.0/CourseDeck-Windows-x64-v1.1.0.exe) · [发行说明 / Release notes](https://github.com/YuHan-233/CourseDeck/releases/tag/v1.1.0)
 
 ## 简体中文
 
 CourseDeck（课序）是一款面向 Windows 的本地课表、模拟选课工具与桌面挂件。用模拟选课比较教学班和备选方案，再在周课表管理课程、临时日程和格子备注。
+
+### 1.1.0 更新
+
+- 模拟选课的教学班列表、方案课表、年级和实践课胶囊条采用随主题变化的圆角滚动条。快速连拨滚轮时持续滚动，触控板像素滚动和滑块拖动即时响应。
+- 普通滚轮可横移两条胶囊栏。在冻结表头上也能滚动课表，按住 `Shift` 可横移。操作水平滑块时，正在进行的垂直滚动可继续。
+- 列表滚动跨过教学班时，会在停稳后刷新课表预览。同一张卡片内微滚会保留预览，悬停后立即选课也会保留课表中的预览位置。
 
 ### 1.0.0 更新
 
@@ -77,6 +83,12 @@ python -m venv .venv
 ## English
 
 CourseDeck is a local Windows timetable, course planner, and desktop widget. Compare class sections and trial plans, then manage classes, one-off events, and cell notes in the weekly view.
+
+### Changes in 1.1.0
+
+- The class list, plan timetable, year filters, and practical-class strip use rounded scrollbars that follow the theme. Rapid wheel input keeps scrolling in motion, while pixel-based touchpad input and thumb dragging respond immediately.
+- Use the wheel to scroll either pill strip horizontally. Scroll over the frozen timetable header, or hold `Shift` to scroll sideways. The vertical scroll can continue while you move the horizontal thumb.
+- When scrolling moves the pointer to another class, the preview refreshes as soon as the list settles. Short moves within the same card keep the preview, and selecting a previewed class preserves its timetable position.
 
 ### Changes in 1.0.0
 
