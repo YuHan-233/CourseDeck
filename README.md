@@ -8,20 +8,11 @@
 
 CourseDeck（课序）是一款面向 Windows 的本地课表、模拟选课工具与桌面挂件。用模拟选课比较教学班和备选方案，再在周课表管理课程、临时日程和格子备注。
 
-### 1.1.0 更新
-
-- 模拟选课的教学班列表、方案课表、年级和实践课胶囊条采用随主题变化的圆角滚动条。快速连拨滚轮时持续滚动，触控板像素滚动和滑块拖动即时响应。
-- 普通滚轮可横移两条胶囊栏。在冻结表头上也能滚动课表，按住 `Shift` 可横移。操作水平滑块时，正在进行的垂直滚动可继续。
-- 列表滚动跨过教学班时，会在停稳后刷新课表预览。同一张卡片内微滚会保留预览，悬停后立即选课也会保留课表中的预览位置。
-
-### 1.0.0 更新
-
-- 新增「模拟选课」。可直接导入教务 XLSX 或 CSV，合并同一教学班的多个上课时段，也可手动添加教学班。
-- 支持按关键词、年级、校区和课程筛选，独立维护三套方案。悬停即可预览周课表、任课教师和面向班级，冲突判断使用实际重叠的教学周与节次。
-- 支持复制或保存抢课清单。固定时段可追加到当前学期、替换课程或导入新学期，并支持撤销。无固定时间的实践课计入方案学分。
-
 ### 核心特性
 
+- 模拟选课支持导入教务 XLSX 或 CSV、合并同一教学班的多个上课时段，以及手动添加教学班。可按关键词、年级、校区和课程筛选，独立维护三套方案。
+- 悬停教学班可在方案课表中预览上课时段、任课教师和面向班级。冲突按重叠的教学周和节次判定。列表和方案课表支持平滑滚动，在表头按住 `Shift` 滚动可横移课表。
+- 可复制或保存抢课清单，将固定时段追加到当前学期、替换课程或导入新学期，并支持撤销。无固定时间的实践课计入方案学分。
 - 周课表支持单双周、自定义作息、折叠午休和收起空周末。当前时间线在课程卡片下方绘制，悬停在非本周课程上可查看详情与周次。小月历会标记有课程或日程的日期。
 - 拖选空白格可一次录入连续节次，拖动课程卡片时可预览目标时段和冲突。表单显示所选节次的起止时间，并提供自动补全和智能配色。课程列表支持排序、筛选、在课表中定位和多选删除。
 - 浅色、深色和跟随系统三档主题可即时切换。界面支持简体中文和英语，图标适配 Windows 高分屏。侧栏用课程色显示实时进度，点击倒计时卡片可定位到对应课程或日程。
@@ -84,20 +75,11 @@ python -m venv .venv
 
 CourseDeck is a local Windows timetable, course planner, and desktop widget. Compare class sections and trial plans, then manage classes, one-off events, and cell notes in the weekly view.
 
-### Changes in 1.1.0
-
-- The class list, plan timetable, year filters, and practical-class strip use rounded scrollbars that follow the theme. Rapid wheel input keeps scrolling in motion, while pixel-based touchpad input and thumb dragging respond immediately.
-- Use the wheel to scroll either pill strip horizontally. Scroll over the frozen timetable header, or hold `Shift` to scroll sideways. The vertical scroll can continue while you move the horizontal thumb.
-- When scrolling moves the pointer to another class, the preview refreshes as soon as the list settles. Short moves within the same card keep the preview, and selecting a previewed class preserves its timetable position.
-
-### Changes in 1.0.0
-
-- Import university class lists directly from XLSX or CSV in **Course Planner**. CourseDeck combines meeting times for the same section, and you can add sections manually.
-- Filter by keyword, year group, campus, or course and keep three independent plans. Hover to preview classes, instructors, and target groups. Conflicts depend on overlapping periods and shared teaching weeks.
-- Copy or save an enrollment list. Add fixed meeting times to the current term, replace courses, or import into a new term with undo support. Unscheduled practical work counts toward plan credits.
-
 ### Features
 
+- Import university class lists from XLSX or CSV in Course Planner, combine meetings for the same section, or add sections manually. Filter by keyword, year group, campus, or course and maintain three independent plans.
+- Hover over a section to preview its meeting times, instructor, and target groups in the plan timetable. Conflicts depend on overlapping periods and shared teaching weeks. The class list and plan timetable scroll smoothly. Hold `Shift` and scroll over the timetable header to move sideways.
+- Copy or save an enrollment list. Add fixed meeting times to the current term, replace courses, or import into a new term, with undo support. Unscheduled practical work counts toward plan credits.
 - Set odd/even week rules and custom periods, fold the lunch break, and hide empty weekends. The current-time line runs behind course cards. Hover over an off-week class to see its details and teaching weeks. The mini calendar marks dates with classes or events.
 - Drag over empty cells to add consecutive periods, or drag a card to preview its new slot and any conflicts. The editor shows the selected times and offers autocomplete and smart colors. The course list supports sorting, filtering, locating entries in the timetable, and deleting selected rows together.
 - Switch between light, dark, and system themes in either Simplified Chinese or English, with icons that scale on high-DPI Windows displays. The sidebar shows live progress in the course color. Click the countdown card to locate the class or event in the timetable.
