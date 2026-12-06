@@ -5,10 +5,11 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QCoreApplication, QEvent, QMimeData, QPoint, QPointF, QRect, QTimer, QUrl, Qt
-from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QMouseEvent
-from PySide6.QtTest import QTest
+from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QMouseEvent, QWheelEvent
+from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QFrame, QLabel, QListView, QScrollArea, QStyle, QStyleOptionButton,
+    QStyleOptionSlider,
 )
 
 from i18n import set_language, tr
@@ -19,6 +20,7 @@ from ui.main_window import DATA_PAGE, LIST_PAGE, PLANNER_PAGE, TERM_PAGE, WEEK_P
 from ui.planner_dialogs import ApplyDialog, DetailDialog, ExportDialog, ImportDialog, ManualClassDialog, PlannerDialog, SelectionDialog
 from ui.planner_grid import _slot_text
 from ui.settings_dialog import PeriodsDialog
+from ui.smooth_scroll import AnimatedScrollBar
 from ui.theme import colors, is_dark
 
 
@@ -127,6 +129,130 @@ class PlannerUiTests(unittest.TestCase):
 
     def grade(self, value):
         return next(item for item in self.page.grade_group.buttons() if item.property("grade") == value)
+
+    def wheel(self, widget, *, angle=QPoint(0, -120), pixel=QPoint(), shift=False, pos=None):
+        point = pos if pos is not None else widget.rect().center()
+        modifiers = Qt.KeyboardModifier.ShiftModifier if shift else Qt.KeyboardModifier.NoModifier
+        event = QWheelEvent(QPointF(point), QPointF(widget.mapToGlobal(point)), pixel, angle,
+                            Qt.MouseButton.NoButton, modifiers, Qt.ScrollPhase.NoScrollPhase, False)
+        self.app.sendEvent(widget, event)
+        return event.isAccepted()
+
+    @staticmethod
+    def scrollbar_part(bar, part):
+        option = QStyleOptionSlider()
+        bar.initStyleOption(option)
+        return bar.style().subControlRect(QStyle.ComplexControl.CC_ScrollBar, option, part, bar)
+
+    def test_list_wheel_animates_accumulates_and_clamps(self):
+        view = self.page.library
+        bar = view.verticalScrollBar()
+        with patch.object(QApplication, "wheelScrollLines", return_value=3):
+            self.assertTrue(self.wheel(view.viewport()))
+            self.assertEqual(bar.value(), 0)
+            self.assertTrue(view.smooth_scroll.is_animating)
+            QTest.qWait(50)
+            self.assertGreater(bar.value(), 0)
+            self.assertLess(bar.value(), 84)
+            self.assertTrue(self.wheel(view.viewport()))
+        QTest.qWait(230)
+        self.assertEqual(bar.value(), 168)
+        bar.setValue(bar.maximum() - 20)
+        self.assertTrue(self.wheel(view.viewport(), angle=QPoint(0, -360)))
+        QTest.qWait(230)
+        self.assertEqual(bar.value(), bar.maximum())
+        self.assertFalse(self.wheel(view.viewport()))
+        self.assertFalse(view.smooth_scroll.is_animating)
+
+    def test_pixel_wheel_interrupts_angle_animation_and_uses_pixel_distance(self):
+        view = self.page.library
+        bar = view.verticalScrollBar()
+        bar.setValue(20)
+        self.assertTrue(self.wheel(view.viewport()))
+        QTest.qWait(45)
+        previous = bar.value()
+        self.assertTrue(self.wheel(view.viewport(), pixel=QPoint(0, -13), angle=QPoint(0, 120)))
+        self.assertEqual(bar.value(), previous + 13)
+        self.assertFalse(view.smooth_scroll.is_animating)
+        QTest.qWait(230)
+        self.assertEqual(bar.value(), previous + 13)
+
+    def test_grid_header_scrolls_both_axes_and_stays_fixed(self):
+        grid = self.page.grid
+        left, top = grid.horizontalScrollBar(), grid.verticalScrollBar()
+        self.page.weekends.setChecked(True)
+        self.app.processEvents()
+        self.assertGreater(left.maximum(), 0)
+        header_rect = grid.header.geometry()
+        with patch.object(QApplication, "wheelScrollLines", return_value=3):
+            self.assertTrue(self.wheel(grid.header))
+            self.assertTrue(self.wheel(grid.header, shift=True))
+        self.assertEqual((left.value(), top.value()), (0, 0))
+        QTest.qWait(230)
+        self.assertEqual((left.value(), top.value()), (min(72, left.maximum()), 72))
+        self.assertEqual(grid.header.geometry(), header_rect)
+        left.setValue(0)
+        self.assertTrue(self.wheel(grid.header, pixel=QPoint(-11, -7)))
+        self.assertEqual((left.value(), top.value()), (11, 79))
+
+    def test_list_wheel_yields_to_native_and_programmatic_scrolls(self):
+        view = self.page.library
+        bar = view.verticalScrollBar()
+        viewport = view.viewport()
+        left_button = Qt.MouseButton.LeftButton
+        thumb = self.scrollbar_part(bar, QStyle.SubControl.SC_ScrollBarSlider)
+        groove = self.scrollbar_part(bar, QStyle.SubControl.SC_ScrollBarGroove)
+        self.assertTrue(self.wheel(viewport))
+        QTest.mousePress(bar, left_button, pos=thumb.center())
+        self.assertTrue(bar.isSliderDown())
+        self.assertFalse(view.smooth_scroll.is_animating)
+        point = thumb.center() + QPoint(0, 15)
+        QTest.mouseMove(bar, point)
+        expected = QStyle.sliderValueFromPosition(bar.minimum(), bar.maximum(), 15, groove.height() - thumb.height())
+        self.assertEqual(bar.value(), expected)
+        QTest.mouseRelease(bar, left_button, pos=point)
+        QTest.qWait(200)
+        self.assertEqual(bar.value(), expected)
+
+        for interrupt in (
+            lambda: QTest.mouseClick(bar, left_button, pos=groove.bottomLeft() + QPoint(5, -3)),
+            lambda: QTest.keyClick(view, Qt.Key.Key_PageDown),
+            lambda: bar.setValue(bar.value()),
+            lambda: view.scrollTo(view.model().index(0), QAbstractItemView.ScrollHint.PositionAtTop),
+            lambda: bar.setMaximum(bar.maximum() - 1),
+            lambda: self.page.search.setText("001"),
+            lambda: self.window.select_page(WEEK_PAGE),
+        ):
+            bar.setValue(0)
+            self.assertTrue(self.wheel(viewport))
+            self.assertTrue(view.smooth_scroll.is_animating)
+            interrupt()
+            self.assertFalse(view.smooth_scroll.is_animating)
+        stopped = bar.value()
+        QTest.qWait(230)
+        self.assertEqual(bar.value(), stopped)
+
+    def test_list_wheel_defers_preview_until_the_pointer_settles(self):
+        view = self.page.library
+        viewport = view.viewport()
+        self.hover_class("GE203")
+        self.assertEqual(self.page.grid.canvas.days, 7)
+        point = viewport.rect().center()
+        seen = QSignalSpy(view.hovered)
+        with (patch.object(viewport, "underMouse", return_value=True),
+              patch("ui.planner_page.QCursor.pos", return_value=viewport.mapToGlobal(point))):
+            self.assertTrue(self.wheel(viewport, angle=QPoint(0, 120), pos=point))
+            QTest.qWait(85)
+            self.assertEqual(seen.count(), 1)
+            self.assertIsNone(self.page.grid.canvas.preview)
+            self.assertEqual(self.page.grid.canvas.days, 5)
+            QTest.qWait(235)
+        self.assertEqual(seen.count(), 2)
+        expected = self.page.library_model.entries[view.indexAt(point).row()]
+        self.assertEqual(seen.at(1)[0], expected)
+        self.assertEqual(self.page.grid.canvas.preview, expected.item)
+        self.hover_class("GE203")
+        self.assertEqual(self.page.grid.canvas.days, 7)
 
     def test_navigation_shortcuts_geometry_and_widget_return(self):
         self.assertEqual(self.window.pages.currentIndex(), PLANNER_PAGE)
@@ -333,6 +459,60 @@ class PlannerUiTests(unittest.TestCase):
             pill = self.page.practice_row.itemAt(index).widget()
             self.assertEqual((pill.height(), pill.minimumHeight(), pill.maximumHeight()), (27, 27, 27))
             self.assertLess(pill.mapTo(area.viewport(), pill.rect().bottomLeft()).y(), area.viewport().height())
+
+    def test_pill_strips_scroll_horizontally_and_scrollbars_render_in_every_theme(self):
+        long_name = TeachingClass("工程实践与课程设计" * 5, code="LONGPR", section="001", unscheduled=True,
+                                  audience=" ".join(f"{year}级" for year in range(20, 29)))
+        self.page._update_library((long_name,), append=True)
+        self.click_class("LONGPR")
+        self.page.weekends.setChecked(True)
+        grade = self.page.grade_scroller
+        practice = self.page.practice_panel.findChild(QScrollArea)
+        strips = ((grade, self.grade("")), (practice, self.page.practice_row.itemAt(0).widget()))
+        bars = [area.horizontalScrollBar() for area, _ in strips]
+        grid = self.page.grid
+        bars.extend((self.page.library.verticalScrollBar(), grid.horizontalScrollBar(), grid.verticalScrollBar()))
+        self.app.processEvents()
+
+        handle = self.window.windowHandle()
+        for area, pill in strips:
+            bar = area.horizontalScrollBar()
+            self.assertGreater(bar.maximum(), 8)
+            # QtTest injects window wheel positions in device pixels.
+            point = QPointF(pill.mapTo(self.window, QPoint(4, pill.rect().center().y()))) * handle.devicePixelRatio()
+            QTest.wheelEvent(handle, point, QPoint(0, -120))
+            self.assertEqual(bar.value(), 0)
+            QTest.qWait(225)
+            self.assertGreater(bar.value(), 0)
+            bar.setValue(0)
+            QTest.wheelEvent(handle, point, QPoint(), pixelDelta=QPoint(-8, -23))
+            self.assertEqual(bar.value(), 8)
+
+        thumb_colors = {}
+        for mode in ("light", "dark", "system"):
+            self.window.set_theme_mode(mode)
+            self.app.processEvents()
+            for area, pill in strips:
+                self.assertEqual(pill.height(), 27)
+                self.assertLess(pill.mapTo(area.viewport(), pill.rect().bottomLeft()).y(), area.viewport().height())
+            for bar in bars:
+                self.assertIsInstance(bar, AnimatedScrollBar)
+                self.assertTrue(bar.isVisible())
+                thumb = self.scrollbar_part(bar, QStyle.SubControl.SC_ScrollBarSlider)
+                horizontal = bar.orientation() == Qt.Orientation.Horizontal
+                self.assertGreaterEqual(thumb.width() if horizontal else thumb.height(), 28)
+                self.assertEqual(bar.height() if horizontal else bar.width(), 10 if horizontal else 12)
+                image = bar.grab().toImage()
+                scale = image.devicePixelRatio()
+                center = thumb.center()
+                edge = QPoint(center.x(), 0) if horizontal else QPoint(0, center.y())
+                fill = image.pixelColor(round(center.x() * scale), round(center.y() * scale))
+                self.assertNotEqual(fill, image.pixelColor(round(edge.x() * scale), round(edge.y() * scale)))
+                if bar is bars[0]:
+                    thumb_colors[mode] = fill
+            corner = grid.cornerWidget().grab().toImage()
+            self.assertEqual(corner.pixelColor(corner.rect().center()), QColor(colors()["surface"]))
+        self.assertNotEqual(thumb_colors["light"], thumb_colors["dark"])
 
     def test_apply_replace_expand_crop_new_term_and_keyboard_undo(self):
         long = TeachingClass("扩展排课", code="EXT", section="001", credits="3", sessions=(

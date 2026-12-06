@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QFrame, QPushButton, QScrollArea, QWidget
 
 from i18n import tr
 from planner import section_label, session_text, week_summary
+from ui.smooth_scroll import SmoothScroll
 from ui.theme import colors, course_colors, course_ink
 from ui.timetable import CARD_RADIUS, STRIPE_WIDTH, _font, _lanes, _mix, _wrapped
 
@@ -100,6 +101,9 @@ class _GridHeader(QWidget):
     def __init__(self, area):
         super().__init__(area)
         self.area = area
+
+    def wheelEvent(self, event):
+        self.area.wheelEvent(event)
 
     def paintEvent(self, event):
         palette = colors()
@@ -281,6 +285,8 @@ class PlannerGrid(QScrollArea):
         self.setWidgetResizable(True)
         self.setMinimumSize(0, 100)
         self.setViewportMargins(0, _HEADER, 0, 0)
+        self.smooth_scroll = SmoothScroll(self, step_per_line=24, step_bounds=(64, 84))
+        self.setCornerWidget(QWidget())
         self.canvas = _GridCanvas(self)
         self.setWidget(self.canvas)
         self.header = _GridHeader(self)
@@ -299,7 +305,11 @@ class PlannerGrid(QScrollArea):
             self._place_header()
         return super().eventFilter(watched, event)
 
+    def wheelEvent(self, event):
+        self.smooth_scroll.wheel(event)
+
     def scroll_to_preview(self):
+        self.smooth_scroll.cancel()
         if self.canvas._preview_rects:
             _, box = self.canvas._preview_rects[0]
             self.ensureVisible(round(box.center().x()), round(box.top()), 32, 34)

@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 from html import escape
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QRect, QRectF, QSignalBlocker, QSize, Qt, Signal
+from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QRect, QRectF, QSignalBlocker, QSize, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QCursor, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel,
@@ -19,6 +19,7 @@ from planner import (
 )
 from ui.planner_dialogs import ApplyDialog, DetailDialog, ExportDialog, ImportDialog, ManualClassDialog, PlannerDialog, SelectionDialog
 from ui.planner_grid import PlannerGrid
+from ui.smooth_scroll import SmoothScroll
 from ui.theme import colors
 from ui.timetable import _font
 from ui.widgets import button, tint_button
@@ -65,6 +66,7 @@ def _scroller(widget):
     area.setFrameShape(QFrame.Shape.NoFrame)
     area.setWidgetResizable(True)
     area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    SmoothScroll(area, step_per_line=26, step_bounds=(70, 90), orientation=Qt.Orientation.Horizontal)
     area.setWidget(widget)
     area.setFixedHeight(39)
     return area
@@ -183,7 +185,7 @@ class _ClassDelegate(QStyledItemDelegate):
     def action_rect(self, rect, entry):
         font = _font(self.parent(), 12)
         width = QFontMetrics(font).horizontalAdvance(entry.action) + 17
-        return QRect(rect.right() - width - 9, rect.bottom() - 31, width, 23)
+        return QRect(rect.right() - width - 12, rect.bottom() - 31, width, 23)
 
     def paint(self, painter, option, index):
         entry = index.data(_CLASS_ROW)
@@ -194,7 +196,7 @@ class _ClassDelegate(QStyledItemDelegate):
         painter.setClipRect(option.rect, Qt.ClipOperation.IntersectClip)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = option.rect
-        box = QRectF(rect).adjusted(1.5, 2.5, -2.5, -2.5)
+        box = QRectF(rect).adjusted(1.5, 2.5, -5.5, -2.5)
         highlighted = option.state & (QStyle.StateFlag.State_MouseOver | QStyle.StateFlag.State_Selected)
         painter.setBrush(QColor(palette["hover" if highlighted else "surface"]))
         painter.setPen(QColor(palette["accent" if entry.selected else "divider"]))
@@ -263,12 +265,21 @@ class _LibraryView(QListView):
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setResizeMode(QListView.ResizeMode.Adjust)
+        self.smooth_scroll = SmoothScroll(self, step_per_line=28, step_bounds=(72, 96), orientation=Qt.Orientation.Vertical)
+        self._hover_settle = QTimer(self, singleShot=True, interval=100)
+        self._hover_settle.timeout.connect(self._refresh_hover)
+        self._hover_point = None
         self.setItemDelegate(_ClassDelegate(self))
         self.doubleClicked.connect(lambda index: self.details_requested.emit(index.data(_CLASS_ROW)))
 
     def mouseMoveEvent(self, event):
         super().mouseMoveEvent(event)
-        self._update_hover(event.position().toPoint())
+        point = event.position().toPoint()
+        moved = point != self._hover_point
+        self._hover_point = point
+        if not self.smooth_scroll.is_animating and (moved or not self._hover_settle.isActive()):
+            self._hover_settle.stop()
+            self._update_hover(point)
 
     def _update_hover(self, point):
         index = self.indexAt(point)
@@ -280,15 +291,40 @@ class _LibraryView(QListView):
         self.hovered.emit(entry)
 
     def viewportEvent(self, event):
-        if event.type() == QEvent.Type.Leave:
+        if event.type() in (QEvent.Type.Hide, QEvent.Type.Leave):
+            self._hover_settle.stop()
+            self._hover_point = None
             self.viewport().unsetCursor()
             self.hovered.emit(None)
         return super().viewportEvent(event)
 
     def scrollContentsBy(self, dx, dy):
         super().scrollContentsBy(dx, dy)
+        if self.smooth_scroll.is_wheel_write:
+            already_settling = self._hover_settle.isActive()
+            self._hover_settle.start()
+            if not already_settling:
+                self.viewport().unsetCursor()
+                self.hovered.emit(None)
+        elif not self._hover_settle.isActive():
+            self._refresh_hover()
+
+    def _refresh_hover(self):
+        if self.smooth_scroll.is_animating:
+            self._hover_settle.start()
+            return
         if self.viewport().underMouse():
             self._update_hover(self.viewport().mapFromGlobal(QCursor.pos()))
+
+    def scrollTo(self, index, hint=QAbstractItemView.ScrollHint.EnsureVisible):
+        if hasattr(self, "smooth_scroll"):
+            self.smooth_scroll.cancel()
+        super().scrollTo(index, hint)
+
+    def reset(self):
+        self.smooth_scroll.cancel()
+        self._hover_settle.stop()
+        super().reset()
 
     def mouseReleaseEvent(self, event):
         point = event.position().toPoint()
